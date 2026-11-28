@@ -144,34 +144,29 @@ for (const count of [6, 17]) {
   }
 }
 
-test('缩桌回归：被撤下的比赛回到队尾，绝不抢看板已显示的下一组', () => {
+test('缩桌回归：手动缩桌时被撤下的比赛回到队尾，绝不抢看板已显示的下一组', () => {
   const { W } = createApp({ seed: 1 });
   const { level } = makeLevel(W, 11, { maxTables: 2 });
   start(W, level);
 
-  let shrinkEvents = 0;
-  let shrinkWithQueue = 0;
-  let guard = 0;
-  while (!level.finished && guard < 500) {
-    guard += 1;
-    const step = advanceOne(W, level);
-    if (!step) break;
-    if (step.type !== 'match') continue;
-    if (step.afterTableCount >= step.beforeTableCount) continue;
+  // 两桌都在比赛时先结算桌子 1，但暂不补桌：
+  // 此刻桌子 1 空闲、桌子 2 有比赛、候场队列非空。
+  const table1 = level.tables.find((t) => t.tableNo === 1);
+  const table2 = level.tables.find((t) => t.tableNo === 2);
+  assert.ok(table1?.match && table2?.match, '11 人 / 2 桌应两桌都在比赛');
+  const withdrawn = { id: table2.match.id, p1: table2.match.p1, p2: table2.match.p2 };
+  W.resolveMatch(level, 1, table1.match.p1, table1.match.id);
 
-    shrinkEvents += 1;
-    if (step.beforePending > 0) {
-      shrinkWithQueue += 1;
-      assert.equal(step.view.nextStatus, 'ready',
-        `缩桌前队列非空，看板应能给出下一组；实际状态 ${step.view.nextStatus}`);
-      assert.ok(step.landed.length > 0, '缩桌后释放出的桌子应立刻补上比赛');
-      assert.ok(step.view.next, '缩桌前看板应有 next');
-      assert.equal(step.landed[0].id, step.view.next.matchId,
-        `缩桌时看板显示 ${step.view.next.matchId}，实际先上的是 ${step.landed[0].id}`);
-    }
-  }
+  const view = W.getMatchupView(level);
+  assert.equal(view.nextStatus, 'ready', '队列非空时看板应给出下一组');
 
-  assert.ok(shrinkEvents > 0, '该场景应发生自动缩桌，否则回归测试失去意义');
-  assert.ok(shrinkWithQueue > 0, '该场景应在候场队列非空时缩桌，才能覆盖插队缺陷');
-  assert.equal(level.finished, true);
+  // 手动缩到 1 桌（界面已二次确认）：桌子 2 的比赛退回队尾，
+  // 桌子 1 必须接看板展示的下一组，而不是被撤下的那一场。
+  W.setTableLimit(level, 1);
+  assert.equal(level.tables.length, 1);
+  assert.ok(level.tables[0].match, '缩桌后空闲桌应立即补上比赛');
+  assert.equal(level.tables[0].match.id, view.next.matchId,
+    `看板显示 ${view.next.matchId}，实际先上的是 ${level.tables[0].match.id}`);
+  const last = level.pendingMatches[level.pendingMatches.length - 1];
+  assert.equal(last.id, withdrawn.id, '被撤下的比赛必须回到队尾，不能抢队首');
 });

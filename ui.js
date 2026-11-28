@@ -91,6 +91,62 @@
     }
   }
 
+  /*
+   * 获胜按钮的防重复提交锁。
+   * 结算后同一位置会立刻换上下一场比赛的按钮，双击/连点可能把“下一场”
+   * 当成同一次点击结算掉。这里按桌号短暂互斥，不影响另一张桌的录入。
+   */
+  const WIN_LOCK_MS = 600;
+  const winLocks = new Map();
+
+  function acquireWinLock(tableNo) {
+    const now = Date.now();
+    const until = winLocks.get(tableNo) || 0;
+    if (now < until) return false;
+    winLocks.set(tableNo, now + WIN_LOCK_MS);
+    return true;
+  }
+
+  // 撤回后必须立刻解除该桌的防连点锁，否则“撤回并马上重录”会被静默吞掉。
+  function releaseWinLock(tableNo) { winLocks.delete(tableNo); }
+  function releaseAllWinLocks() { winLocks.clear(); }
+
+  /*
+   * 唯一的胜负录入入口：桌号 + 选手 ID + 比赛 ID 三者一起提交。
+   * resolveMatch 会校验 matchId 与选手确实属于该场；被拒绝时不写历史、不改比赛。
+   */
+  function recordWin(level, tableNo, playerId, matchId) {
+    if (!level || !level.started) return;
+    if (!acquireWinLock(tableNo)) return;
+    const events = W.resolveMatch(level, tableNo, playerId, matchId);
+    if (!events.length) {
+      W.toast('该场比赛已结束或已变更，请以当前桌面为准');
+      W.render();
+      return;
+    }
+    processEvents(events, level);
+    W.saveState();
+    W.render();
+  }
+
+  /*
+   * 本桌撤回的唯一入口：撤回前预检“会连带回退多少其他桌之后录入的结果”，
+   * 撤回成功后解除该桌防连点锁，并把连带回退的数量明确告诉操作员。
+   * 不做二次确认（项目约定：防误触用撤回条，不用确认框）。
+   */
+  function undoTableWin(level, tableNo) {
+    if (!level.started) return W.toast('开始后才能撤回');
+    const extra = typeof W.tableUndoWouldRevert === 'function'
+      ? W.tableUndoWouldRevert(level, tableNo) : 0;
+    const msg = W.undoLast(level, `table:${tableNo}`);
+    if (!msg) return W.toast('没有可撤销的记录');
+    releaseWinLock(tableNo);
+    W.toast(msg);
+    if (extra > 0) W.toast(`已同时回退之后其他桌的 ${extra} 场记录，请重新录入`);
+    W.saveState();
+    W.render();
+  }
+
   /* ---- 渲染入口 ---- */
   W.render = function render() {
     const route = W.state.ui.route || { name: 'home' };
@@ -456,7 +512,8 @@
       const winBtn = (p) => el('button', {
         class: 'btn ok block win-btn', 'data-action': 'win',
         'data-level-id': level.id, 'data-table-no': tableNo, 'data-player-id': p.id,
-        onclick: () => { processEvents(W.resolveMatch(level, tableNo, p.id), level); W.saveState(); W.render(); },
+        'data-match-id': match.id,
+        onclick: () => recordWin(level, tableNo, p.id, match.id),
       }, [`${p.name} 获胜`]);
       body = el('div', { class: 'mini-stage-body' }, [
         el('div', { class: 'mini-players' }, [miniPlayerBox(level, p1), el('span', { class: 'mini-vs' }, ['VS']), miniPlayerBox(level, p2)]),
@@ -478,11 +535,7 @@
           el('span', { class: 'table-no mini-table-no' }, [`桌子 #${tableNo}`]),
           el('span', { class: `badge ${match ? 'warn' : level.finished ? 'ok' : ''}` }, [status]),
         ]),
-        el('button', { class: 'btn small', 'data-action': 'undo', 'data-level-id': level.id, 'data-table-no': tableNo, onclick: () => {
-          if (!level.started) return W.toast('开始后才能撤回');
-          const msg = W.undoLast(level, `table:${tableNo}`);
-          if (msg) { W.toast(msg); W.saveState(); W.render(); } else W.toast('没有可撤销的记录');
-        } }, ['撤回']),
+        el('button', { class: 'btn small', 'data-action': 'undo', 'data-level-id': level.id, 'data-table-no': tableNo, onclick: () => undoTableWin(level, tableNo) }, ['撤回']),
       ]),
       body,
     ]);
@@ -1164,7 +1217,7 @@
           el('button', { class: 'btn', onclick: () => openPlayerListModal(level) }, ['选手列表']),
           el('button', { class: 'btn', 'data-action': 'situation', onclick: () => openSituation(tournamentId, level.id) }, ['赛情']),
           el('button', { class: 'btn', onclick: () => openRankingModal(level) }, ['实时名次']),
-          el('button', { class: 'btn', onclick: () => { if (!level.started) { W.toast('尚未开始'); return; } const msg = W.undoLast(level, 'global'); if (msg) { W.toast(msg); W.saveState(); W.render(); } else W.toast('没有可撤销的记录'); } }, ['全局撤回']),
+          el('button', { class: 'btn', onclick: () => { if (!level.started) { W.toast('尚未开始'); return; } const msg = W.undoLast(level, 'global'); if (msg) { releaseAllWinLocks(); W.toast(msg); W.saveState(); W.render(); } else W.toast('没有可撤销的记录'); } }, ['全局撤回']),
           el('button', { class: 'btn', onclick: () => openHistoryModal(level) }, ['比赛历史']),
           (!level.grandFinal || canRecordGrandFinal(level))
             ? el('button', { class: 'btn', onclick: () => { if (canRecordGrandFinal(level)) showGrandFinalModal(level); else W.toast('未进入总决赛'); } }, ['总决赛面板'])
@@ -1464,6 +1517,32 @@
     return '本级别暂无下一组';
   }
 
+  /* 候场列表的统一读取：新接口 nextList；旧视图只有 next 时自动兼容。 */
+  function nextItemsOf(view) {
+    if (view && Array.isArray(view.nextList) && view.nextList.length) return view.nextList;
+    return view && view.next ? [view.next] : [];
+  }
+
+  function nextItemCross(item) {
+    return !!(item && Array.isArray(item.crossBlocked) && item.crossBlocked.length);
+  }
+
+  function miniNextItem(level, item, index, showOrder) {
+    return el('div', {
+      class: 'mini-next-body mini-next-item',
+      'data-match-id': item.matchId || '',
+      'data-order': index + 1,
+    }, [
+      showOrder ? el('span', { class: 'mini-next-order' }, [`候场 ${index + 1}`]) : null,
+      el('div', { class: 'mini-next-names' }, [
+        el('span', { class: 'mini-next-name', 'data-player-id': item.p1 }, [matchupName(level, item.p1)]),
+        el('span', { class: 'mini-next-vs' }, ['VS']),
+        el('span', { class: 'mini-next-name', 'data-player-id': item.p2 }, [matchupName(level, item.p2)]),
+      ]),
+      el('div', { class: 'mini-next-meta' }, [matchupMeta(item)]),
+    ]);
+  }
+
   /*
    * 三桌控制台专用：真实比赛桌已显示当前双方，这里只放一块独立的「下一组上场」。
    * 数据仍来自 W.getMatchupView(level)，赛程结算后随 W.render() 自动更新。
@@ -1471,20 +1550,17 @@
   function renderMiniNextUp(level, view) {
     // 多级别控制台传入全局计划算出的 view，保证预览与实际排桌同源。
     const v = view || W.getMatchupView(level);
-    const item = v.next;
-    const cross = !!(item && item.crossBlocked && item.crossBlocked.length);
-    const cls = 'mini-next' + (item ? '' : ' empty') + (item && item.waiting ? ' waiting' : '') + (cross ? ' cross-wait' : '');
-    return el('section', { class: cls, 'data-next-level-id': level.id }, [
-      el('div', { class: 'mini-next-label' }, ['下一组上场']),
-      item
-        ? el('div', { class: 'mini-next-body' }, [
-          el('div', { class: 'mini-next-names' }, [
-            el('span', { class: 'mini-next-name', 'data-player-id': item.p1 }, [matchupName(level, item.p1)]),
-            el('span', { class: 'mini-next-vs' }, ['VS']),
-            el('span', { class: 'mini-next-name', 'data-player-id': item.p2 }, [matchupName(level, item.p2)]),
-          ]),
-          el('div', { class: 'mini-next-meta' }, [matchupMeta(item)]),
-        ])
+    const items = nextItemsOf(v);
+    const anyCross = items.some(nextItemCross);
+    const allWaiting = items.length > 0 && items.every((i) => i.waiting);
+    const cls = 'mini-next' + (items.length ? '' : ' empty') + (allWaiting ? ' waiting' : '') + (anyCross ? ' cross-wait' : '');
+    const showOrder = items.length > 1 || level.tables.length > 1;
+    return el('section', { class: cls, 'data-next-level-id': level.id, 'aria-live': 'polite' }, [
+      el('div', { class: 'mini-next-label' }, [items.length > 1 ? '候场队列' : '下一组上场']),
+      items.length
+        ? (items.length > 1
+          ? el('div', { class: 'mini-next-list', role: 'list' }, items.map((item, i) => miniNextItem(level, item, i, true)))
+          : miniNextItem(level, items[0], 0, showOrder))
         : el('div', { class: 'mini-next-empty' }, [nextEmptyText(level, v)]),
     ]);
   }
@@ -1496,21 +1572,41 @@
   function renderNextUpBar(level, blocked) {
     // 单级别详情页：同一赛事还有其他进行中的级别时，blocked 非空。
     const view = W.getMatchupView(level, blocked);
-    const item = view.next;
-    const cross = !!(item && item.crossBlocked && item.crossBlocked.length);
-    const cls = 'next-up-bar' + (item ? '' : ' empty') + (item && item.waiting ? ' waiting' : '') + (cross ? ' cross-wait' : '');
+    const items = nextItemsOf(view);
+    const anyCross = items.some(nextItemCross);
+    const allWaiting = items.length > 0 && items.every((i) => i.waiting);
+    const cls = 'next-up-bar' + (items.length ? '' : ' empty') + (allWaiting ? ' waiting' : '') + (anyCross ? ' cross-wait' : '');
+    // 多桌时即使只有一组也标“候场 1”，让操作员知道这是排队上场而不是当前比赛。
+    const showOrder = items.length > 1 || level.tables.length > 1;
+    const single = items.length
+      ? el('div', { class: 'next-up-main' }, [
+        showOrder ? el('span', { class: 'next-up-order' }, ['候场 1']) : null,
+        el('div', { class: 'next-up-names' }, [
+          el('span', { class: 'next-up-name', 'data-player-id': items[0].p1 }, [matchupName(level, items[0].p1)]),
+          el('span', { class: 'next-up-vs' }, ['VS']),
+          el('span', { class: 'next-up-name', 'data-player-id': items[0].p2 }, [matchupName(level, items[0].p2)]),
+        ]),
+        el('span', { class: 'next-up-meta' }, [matchupMeta(items[0])]),
+      ])
+      : el('div', { class: 'next-up-empty' }, [nextEmptyText(level, view)]);
     return el('section', { class: cls, 'data-next-level-id': level.id, 'aria-label': '下一组上场', 'aria-live': 'polite' }, [
-      el('span', { class: 'next-up-label' }, ['下一组上场']),
-      item
-        ? el('div', { class: 'next-up-main' }, [
+      el('span', { class: 'next-up-label' }, [items.length > 1 ? '候场队列' : '下一组上场']),
+      items.length > 1
+        ? el('div', { class: 'next-up-list', role: 'list' }, items.map((item, i) => el('div', {
+          class: 'next-up-item' + (item.waiting ? ' waiting' : '') + (nextItemCross(item) ? ' cross-wait' : ''),
+          role: 'listitem',
+          'data-match-id': item.matchId || '',
+          'data-order': i + 1,
+        }, [
+          el('span', { class: 'next-up-order' }, [`候场 ${i + 1}`]),
           el('div', { class: 'next-up-names' }, [
             el('span', { class: 'next-up-name', 'data-player-id': item.p1 }, [matchupName(level, item.p1)]),
             el('span', { class: 'next-up-vs' }, ['VS']),
             el('span', { class: 'next-up-name', 'data-player-id': item.p2 }, [matchupName(level, item.p2)]),
           ]),
           el('span', { class: 'next-up-meta' }, [matchupMeta(item)]),
-        ])
-        : el('div', { class: 'next-up-empty' }, [nextEmptyText(level, view)]),
+        ])))
+        : single,
     ]);
   }
 
@@ -1549,7 +1645,7 @@
           el('div', { class: 'title table-no' }, [`桌子 #${tableNo}`]),
           el('span', { class: `badge ${match ? 'warn' : level.finished ? 'ok' : ''}` }, [match ? bracketLabel(match.bracket) : level.finished ? '已结束' : '空闲']),
         ]),
-        el('button', { class: 'btn small ghost table-undo', 'data-action': 'undo-table', 'data-table-no': tableNo, title: '撤回本桌最近一场比赛', onclick: () => { if (!level.started) return W.toast('开始后才能撤回'); const msg = W.undoLast(level, `table:${tableNo}`); if (msg) { W.toast(msg); W.saveState(); W.render(); } else W.toast('没有可撤销的记录'); } }, ['本桌撤回']),
+        el('button', { class: 'btn small ghost table-undo', 'data-action': 'undo-table', 'data-table-no': tableNo, title: '撤回本桌最近一场比赛', onclick: () => undoTableWin(level, tableNo) }, ['本桌撤回']),
       ]),
       el('div', { class: 'card-bd' }, [match ? renderMatchPanel(level, tableNo, match) : (level.finished && champ ? renderChampionPanel(champ) : el('div', { class: 'empty-state' }, [idleTableText(level)]))]),
     ]);
@@ -1580,8 +1676,9 @@
         ]),
         el('button', {
           class: 'btn ok block win-btn', 'data-action': 'win', 'data-player-id': p.id,
-          'data-table-no': tableNo, 'data-player-name': p.name, 'aria-label': `${p.name} 获胜`,
-          onclick: () => { processEvents(W.resolveMatch(level, tableNo, p.id), level); W.saveState(); W.render(); },
+          'data-table-no': tableNo, 'data-match-id': match.id,
+          'data-player-name': p.name, 'aria-label': `${p.name} 获胜`,
+          onclick: () => recordWin(level, tableNo, p.id, match.id),
         }, [
           el('span', { class: 'win-btn-name' }, [p.name]),
           el('span', { class: 'win-btn-verb' }, ['获胜']),

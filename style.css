@@ -3052,3 +3052,76 @@ body.situation-mode .content {
   .sx-current-vs { width: 30px; height: 30px; font-size: 10px; }
   .sx-viewport { padding: 6px; }
 }
+
+/* ==================== 多桌候场（候场 1 / 候场 2） ==================== */
+.next-up-list {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.next-up-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 5px 0;
+  border-top: 1px dashed var(--line);
+}
+
+.next-up-item:first-child { border-top: 0; padding-top: 0; }
+.next-up-item:last-child { padding-bottom: 0; }
+.next-up-item.waiting { opacity: 0.85; }
+.next-up-item .next-up-name { font-size: clamp(16px, 1.25vw, 20px); }
+.next-up-item .next-up-meta { justify-self: end; text-align: right; }
+.next-up-item.cross-wait .next-up-meta { color: var(--danger); }
+
+.next-up-order {
+  justify-self: start;
+  color: var(--gold);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--gold-line);
+  background: rgba(227, 178, 91, 0.10);
+  white-space: nowrap;
+}
+
+/* 多级别控制台：如某级别真的出现多条候场，用紧凑列表而不是挤成一行 */
+.mini-next-list { display: grid; gap: 4px; width: 100%; min-width: 0; }
+.mini-next-item {
+  width: 100%;
+  padding: 6px 0;
+  border-top: 1px dashed var(--line);
+}
+.mini-next-item:first-child { border-top: 0; padding-top: 0; }
+.mini-next-item:last-child { padding-bottom: 0; }
+
+.mini-next-order {
+  align-self: center;
+  color: var(--gold);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--gold-line);
+  background: rgba(227, 178, 91, 0.10);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .next-up-item {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 8px;
+  }
+  .next-up-item .next-up-meta {
+    grid-column: 1 / -1;
+    justify-self: start;
+    text-align: left;
+  }
+  .next-up-item .next-up-name { font-size: 18px; }
+}

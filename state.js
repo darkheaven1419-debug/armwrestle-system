@@ -699,7 +699,8 @@
     const limit = clampInt(value, 1, 3);
     level.maxTables = limit;
     if (level.started && !level.finished && W.adjustTablesToAutoCount) {
-      W.adjustTablesToAutoCount(level, []);
+      // 手动改桌数已在界面二次确认，允许把多余桌上的对阵退回候场队列
+      W.adjustTablesToAutoCount(level, [], { force: true });
       W.fillTables(level);
     }
     return { prev, limit };

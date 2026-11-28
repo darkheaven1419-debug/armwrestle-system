@@ -492,13 +492,16 @@ test('S1 未全部完成时，W3 必须等待；S1 完成后 W3 才能生成', (
   assert.equal(lTables.length, 2);
   assert.ok(lTables.every((t) => t.match.bracket === 'L' && t.match.stage === 1));
 
-  // 只结算一场时，W3 仍必须等待。存活数降到 8 后桌数会缩为 1，
-  // 第二场 L 被安全退回队列，再重新填桌结算。
+  // 只结算一场时，W3 仍必须等待。另一桌正在进行的 L 不得被自动缩桌撤下。
+  const other = lTables[1];
+  const otherId = other.match.id;
   W.resolveMatch(level, lTables[0].tableNo, lTables[0].match.p1);
   W.generateMatchesIfNeeded(level);
   assert.equal(level.wRound, 2);
   assert.equal(level.pendingMatches.some((m) => m.bracket === 'W'), false);
-  assert.ok(level.pendingMatches.some((m) => m.bracket === 'L' && m.stage === 1));
+  assert.equal(level.tables.length, 2, '另一桌还在比赛，不得自动缩桌');
+  assert.equal(level.tables.find((t) => t.tableNo === other.tableNo).match.id, otherId,
+    '另一桌的 L 比赛必须原样保留');
 
   W.fillTables(level);
   const remaining = level.tables.find((t) => t.match);

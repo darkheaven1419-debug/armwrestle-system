@@ -157,76 +157,88 @@
   }
 
   /*
-   * 「下一场」的唯一挑选实现：fillTables（真实排桌）和 getMatchupView
-   * （界面预览）都从这里取结果，避免两套逻辑各自计算导致
-   * “界面显示 3 号 vs 4 号、实际却先上 5 号 vs 6 号”。
+   * 候场候选的唯一实现：fillTables（真实排桌）与 getMatchupView（界面候场）
+   * 都从这里取结果，保证「界面显示的两组候场」就是空桌后真正会依次上场的两场。
    *
-   * 优先级与波次闸门保持一致：
+   * 规则与单场挑选完全一致：
    * - 败者组波次进行中：只看已就绪的 L，绝不插入下一波 W；
-   * - 否则先看 W，再看已就绪的 L；
-   * - 同一优先级内保持 pendingMatches 的现有顺序；
-   * - 双方有一方还在桌上的比赛不能上场（waiting=true 仅供界面提示）。
+   * - 否则先看 W，再看已就绪的 L；同一优先级内保持 pendingMatches 现有顺序；
+   * - 双方有一方还在桌上（或被跨级别占用）的比赛不能上场，只作为 waiting 提示；
+   * - 多个候场之间互相排他：同一名选手不会同时出现在两组候场里；
+   * - 已经在桌上的 matchId 一律跳过，旧数据残留的重复记录不会被二次排桌。
    *
-   * blocked 是可选的跨级别占用表（Map<身份键, 级别名>）。被跨级别占用的选手
-   * 与“还在本级别桌上”等价：不排桌，只作为 waiting 候选给出原因。
-   * 它只排除候选、从不插入候选，因此不改变任何 W/L 波次或优先级规则。
-   *
-   * 返回 { index, waiting, crossBlocked }，没有候选时返回 null。
+   * limit 控制最多返回几组可上场候选（通常等于桌子数量）。
+   * 返回 { items, blocked }：items 是真正可上场的候选，blocked 是暂时等桌的候选。
    */
-  function pickNextPending(level, inUse, blocked) {
+  function collectNextPending(level, inUse, blocked, limit) {
     const pending = pendingOf(level);
-    const used = inUse || new Set();
+    const baseUsed = inUse || new Set();
     const allowWinner = !hasActiveLoserWave(level);
-    let winnerIndex = -1;
-    let loserIndex = -1;
-    let blockedWinner = -1;
-    let blockedLoser = -1;
-    let blockedWinnerCross = null;
-    let blockedLoserCross = null;
-    for (let i = 0; i < pending.length; i++) {
-      const m = pending[i];
-      if (!m || !m.p1 || !m.p2 || m.p1 === m.p2) continue;
-      if (!isPlayerAlive(level, m.p1) || !isPlayerAlive(level, m.p2)) continue;
-      const cross = crossBlockedOf(level, m, blocked);
-      const busy = cross.length > 0 || used.has(m.p1) || used.has(m.p2);
-      if (m.bracket === 'W') {
-        if (!allowWinner) continue;
+    const max = Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 1);
+    const used = new Set(baseUsed);
+    const onTableIds = new Set();
+    for (const t of level.tables || []) {
+      if (t?.match?.id != null) onTableIds.add(String(t.match.id));
+    }
+    const items = [];
+    const blockedItems = [];
+    const pickedIds = new Set();
+    const blockedIds = new Set();
+    const keyOf = (m, i) => (m.id != null ? String(m.id) : `i:${i}`);
+    const consider = (bracket) => {
+      for (let i = 0; i < pending.length && items.length < max; i++) {
+        const m = pending[i];
+        if (!m || !m.p1 || !m.p2 || m.p1 === m.p2) continue;
+        if (m.bracket !== bracket) continue;
+        const key = keyOf(m, i);
+        // 已在桌上 / 已进入候场的同一场，绝不重复出现
+        if (onTableIds.has(key) || pickedIds.has(key)) continue;
+        if (!isPlayerAlive(level, m.p1) || !isPlayerAlive(level, m.p2)) continue;
+        if (bracket === 'W' && !allowWinner) continue;
+        // 闸门未满足的 L 永远不进入候选，更不会提前开打
+        if (bracket !== 'W' && !W.isLoserStageReady(level, m)) continue;
+        const cross = crossBlockedOf(level, m, blocked);
+        const busy = cross.length > 0 || used.has(m.p1) || used.has(m.p2);
         if (busy) {
-          if (blockedWinner === -1) { blockedWinner = i; blockedWinnerCross = cross.length ? cross : null; }
+          if (!blockedIds.has(key)) {
+            blockedIds.add(key);
+            blockedItems.push({ index: i, crossBlocked: cross.length ? cross : null });
+          }
           continue;
         }
-        if (winnerIndex === -1) winnerIndex = i;
-        continue;
+        pickedIds.add(key);
+        items.push({ index: i, crossBlocked: null });
+        used.add(m.p1);
+        used.add(m.p2);
       }
-      // 闸门未满足的 L 永远不进入候选，更不会提前开打
-      if (!W.isLoserStageReady(level, m)) continue;
-      if (busy) {
-        if (blockedLoser === -1) { blockedLoser = i; blockedLoserCross = cross.length ? cross : null; }
-        continue;
-      }
-      if (loserIndex === -1) loserIndex = i;
-    }
-    if (winnerIndex !== -1) return { index: winnerIndex, waiting: false, crossBlocked: null };
-    if (loserIndex !== -1) return { index: loserIndex, waiting: false, crossBlocked: null };
-    if (blockedWinner !== -1) return { index: blockedWinner, waiting: true, crossBlocked: blockedWinnerCross };
-    if (blockedLoser !== -1) return { index: blockedLoser, waiting: true, crossBlocked: blockedLoserCross };
+    };
+    consider('W');
+    if (items.length < max) consider('L');
+    return { items, blocked: blockedItems };
+  }
+
+  function pickNextPending(level, inUse, blocked) {
+    const res = collectNextPending(level, inUse, blocked, 1);
+    if (res.items.length) return { index: res.items[0].index, waiting: false, crossBlocked: null };
+    if (res.blocked.length) return { index: res.blocked[0].index, waiting: true, crossBlocked: res.blocked[0].crossBlocked };
     return null;
   }
 
   /*
    * 只读对阵视图（不修改 level）：
    * - 当前对阵：所有正在桌上的比赛；若总决赛未完成，也计入当前对阵。
-   * - 下一组上场：按 pendingMatches 现有队列顺序，取第一条双方都存活、
-   *   且没有被其他桌子占用的比赛。若队列里的比赛都在等当前桌结束，
-   *   返回队首那场并标记 waiting。
+   * - 候场列表 nextList：按 pendingMatches 现有队列顺序，取接下来的多组
+   *   双方都存活、且没有被其他桌子占用的比赛（最多等于桌子数量）。
+   *   若队列里的比赛都在等当前桌结束，只返回队首那场并标记 waiting。
+   * - next 保留为 nextList 的第一项，兼容旧调用方与旧测试。
    * 轮空不会进入 pendingMatches，因此不会被误当作下一组。
    *
    * blocked 可选：跨级别占用表。传入后，被其他级别占用的比赛只作为
-   * waiting 候选返回，并在 next.crossBlocked 里给出“谁在哪个级别”；
+   * waiting 候选返回，并在 crossBlocked 里给出“谁在哪个级别”；
    * 不传时与原来的单级别视图完全一致。
    */
   W.getMatchupView = function getMatchupView(level, blocked) {
-    const view = { current: [], next: null, nextStatus: 'none' };
+    const view = { current: [], next: null, nextList: [], nextStatus: 'none' };
     if (!level || !level.started) { view.nextStatus = 'notStarted'; return view; }
     if (level.finished) { view.nextStatus = 'finished'; return view; }
 
@@ -266,22 +278,35 @@
     if (gfPending) { view.nextStatus = 'grandFinal'; return view; }
 
     /*
-     * 与引擎共用 pickNextPending：界面显示的下一组，就是 fillTables
-     * 下一步真正会挑中的那一场，不再保留第二套排序逻辑。
-     * 未就绪的 L 永远不会成为“下一组”；双方被占用的只作为等待提示。
+     * 候场列表与引擎共用 collectNextPending：界面上看到的两组，就是空桌后
+     * fillTables 会依次挑中的两场，不再保留第二套排序逻辑。
+     * 两张桌都在比赛时正常给出两组；只有一组符合晋级条件时只给一组，
+     * 绝不为了凑数量伪造对阵；未就绪的 L 永远不会成为候场。
      */
-    const picked = pickNextPending(level, inUse, blocked);
-    if (picked) {
-      const m = pendingOf(level)[picked.index];
-      view.next = {
-        source: 'pending', tableNo: null, bracket: m.bracket,
-        round: m.round ?? null, stage: m.stage ?? null,
-        p1: m.p1, p2: m.p2, matchId: m.id || null, waiting: !!picked.waiting,
-        crossBlocked: Array.isArray(picked.crossBlocked) ? picked.crossBlocked : [],
-      };
-      view.nextStatus = picked.waiting ? 'waiting' : 'ready';
+    const limit = Math.max(1, tables.length);
+    const res = collectNextPending(level, inUse, blocked, limit);
+    const toItem = (m, waiting, crossBlocked) => ({
+      source: 'pending', tableNo: null, bracket: m.bracket,
+      round: m.round ?? null, stage: m.stage ?? null,
+      p1: m.p1, p2: m.p2, matchId: m.id || null, waiting: !!waiting,
+      crossBlocked: Array.isArray(crossBlocked) ? crossBlocked : [],
+    });
+
+    if (res.items.length) {
+      view.nextList = res.items.map((p) => toItem(pendingOf(level)[p.index], false, null));
+      view.next = view.nextList[0];
+      view.nextStatus = 'ready';
       return view;
     }
+    if (res.blocked.length) {
+      const b = res.blocked[0];
+      const item = toItem(pendingOf(level)[b.index], true, b.crossBlocked);
+      view.nextList = [item];
+      view.next = item;
+      view.nextStatus = 'waiting';
+      return view;
+    }
+    view.nextList = [];
     if (view.current.length) {
       view.nextStatus = 'pendingAfterCurrent';
     } else {
@@ -316,9 +341,15 @@
       for (const [key, name] of reserved) if (!blocked.has(key)) blocked.set(key, name);
       const view = W.getMatchupView(lv, blocked);
       views.set(lv.id, view);
-      if (view.next && !view.next.waiting) {
-        const key1 = identityKeyOf(lv, view.next.p1);
-        const key2 = identityKeyOf(lv, view.next.p2);
+      // 候场列表里的每一组都代表“即将上桌”的选手，全部进入预留，
+      // 避免同一名选手被两个级别同时预告。
+      const previews = Array.isArray(view.nextList) && view.nextList.length
+        ? view.nextList
+        : (view.next ? [view.next] : []);
+      for (const item of previews) {
+        if (!item || item.waiting) continue;
+        const key1 = identityKeyOf(lv, item.p1);
+        const key2 = identityKeyOf(lv, item.p2);
         if (key1) reserved.set(key1, lv.name);
         if (key2) reserved.set(key2, lv.name);
       }
@@ -525,7 +556,14 @@
     return { created, byeName, advanced, bracket: 'L', stage };
   }
 
-  W.adjustTablesToAutoCount = function adjustTablesToAutoCount(level, eventsOut) {
+  /*
+   * options.force：手动修改桌数上限时使用——调用方已二次确认，
+   * 可以把多余桌子上的对阵退回候场队列。
+   *
+   * 自动缩桌（默认）只移除队尾空闲桌：正在比赛的桌子绝不因为存活人数
+   * 变化被撤下或换桌号，保证结算一桌时另一桌的 matchId/选手/桌号不变。
+   */
+  W.adjustTablesToAutoCount = function adjustTablesToAutoCount(level, eventsOut, options) {
     const want = W.computeTableCount(level);
     const cur = level.tables.length;
     if (cur === want) return;
@@ -536,12 +574,21 @@
        * 空出来的桌子会先打这场被撤回的比赛，和看板显示的对不上。
        * 这里只调整本地出场顺序，不改变双败赛制的任何对阵关系。
        */
-      for (let i = want; i < cur; i++) {
-        const t = level.tables[i];
-        if (t?.match) { t.match.tableNo = null; level.pendingMatches.push(t.match); }
+      if (options && options.force) {
+        for (let i = want; i < cur; i++) {
+          const t = level.tables[i];
+          if (t?.match) { t.match.tableNo = null; level.pendingMatches.push(t.match); }
+        }
+        level.tables = level.tables.slice(0, want);
+      } else {
+        while (level.tables.length > want) {
+          const last = level.tables[level.tables.length - 1];
+          if (last?.match) break; // 正在比赛的桌子不能因自动缩桌被撤下
+          level.tables.pop();
+        }
+        if (level.tables.length === cur) return;
       }
-      level.tables = level.tables.slice(0, want);
-      if (eventsOut) eventsOut.push({ type: 'tableAdjusted', count: want });
+      if (eventsOut) eventsOut.push({ type: 'tableAdjusted', count: level.tables.length });
       return;
     }
     for (let i = cur; i < want; i++) {
@@ -616,6 +663,24 @@
     }
   }
 
+  /*
+   * 预检：撤回某桌最近一场时，会连带回退多少场“之后在其他桌录入”的结果。
+   * 快照是整级别快照，若该桌结算后其他桌又录过结果，撤回会把它们一起恢复。
+   * 只读，不修改任何状态；供界面在撤回前给出明确提示。
+   */
+  W.tableUndoWouldRevert = function tableUndoWouldRevert(level, tableNo) {
+    if (!level || !Array.isArray(level.undoStack) || !Array.isArray(level.history)) return 0;
+    const scope = `table:${tableNo}`;
+    for (let i = level.undoStack.length - 1; i >= 0; i--) {
+      const u = level.undoStack[i];
+      if (!u || u.scope !== scope) continue;
+      const snapLen = u.snapshot && Array.isArray(u.snapshot.history)
+        ? u.snapshot.history.length : 0;
+      return Math.max(0, level.history.length - snapLen - 1);
+    }
+    return 0;
+  };
+
   W.undoLast = function undoLast(level, scope) {
     for (let i = level.undoStack.length - 1; i >= 0; i--) {
       const u = level.undoStack[i];
@@ -628,19 +693,38 @@
   };
 
   /* ---- 比赛结算 ---- */
-  W.resolveMatch = function resolveMatch(level, tableNo, winnerId) {
+  /*
+   * 结算一场比赛。推荐调用：resolveMatch(level, tableNo, winnerId, matchId)。
+   *
+   * matchId 是按钮渲染时绑定的稳定比赛身份：
+   * - 传了 matchId：按 matchId 在桌上定位那一场，找不到（已结算/已撤下）
+   *   就直接拒绝，绝不让“重复点击/陈旧按钮”去结算已经换上桌的下一场；
+   * - 不传 matchId：保持旧调用兼容，只按桌号定位；
+   * - winnerId 必须来自该场双方，否则拒绝。任何拒绝都不写历史、不改选手。
+   */
+  W.resolveMatch = function resolveMatch(level, tableNo, winnerId, matchId) {
     const events = [];
-    const table = level.tables.find((t) => t.tableNo === tableNo);
+    if (!level || !Array.isArray(level.tables)) return events;
+    let table = level.tables.find((t) => t.tableNo === tableNo) || null;
+    if (matchId != null) {
+      const byId = level.tables.find((t) => t.match && String(t.match.id) === String(matchId));
+      if (!byId) return events;
+      table = byId;
+    }
     if (!table?.match) return events;
     const match = table.match;
+    if (matchId != null && String(match.id) !== String(matchId)) return events;
+    if (winnerId !== match.p1 && winnerId !== match.p2) return events;
     const loserId = match.p1 === winnerId ? match.p2 : match.p1;
     const w = hasOwn(level.players, winnerId) ? level.players[winnerId] : null;
     const l = hasOwn(level.players, loserId) ? level.players[loserId] : null;
     if (!w || !l) return events;
-    W.pushUndoSnapshot(level, `table:${tableNo}`);
+    // 按 matchId 定位时以实际所在桌子为准：历史桌号与“本桌撤回”作用域必须一致。
+    const resolvedTableNo = table.tableNo;
+    W.pushUndoSnapshot(level, `table:${resolvedTableNo}`);
     W.pushUndoSnapshot(level, 'global');
     level.history.push({
-      id: uid(), at: now(), tableNo, bracket: match.bracket,
+      id: uid(), at: now(), tableNo: resolvedTableNo, bracket: match.bracket,
       p1: match.p1, p2: match.p2, winnerId, loserId,
       round: match.bracket === 'W' && Number.isFinite(match.round) ? match.round : null,
       stage: match.bracket === 'L' ? loserStageOf(level, match) : null,
