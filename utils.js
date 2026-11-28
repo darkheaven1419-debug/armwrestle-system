@@ -53,7 +53,22 @@
     })[ch]);
   };
 
-  W.normalizeNameKey = (name) => (name || '').trim().toLowerCase();
+  /*
+   * 选手姓名规范化（同级别查重专用，展示名与比较键分离）：
+   * - NFC 规范化（只统一等价的 Unicode 组合，不折叠全角字母/标点）；
+   * - 全角/半角空白、制表符、换行统一为一个半角空格；
+   * - 去除首尾空白；
+   * - 比较时忽略大小写。
+   * 不删除姓名内部的正常字符或标点，避免误判不同姓名。
+   */
+  W.cleanPlayerName = function cleanPlayerName(name) {
+    return String(name ?? '')
+      .normalize('NFC')
+      .replace(/[\s　]+/g, ' ')
+      .trim();
+  };
+
+  W.normalizeNameKey = (name) => W.cleanPlayerName(name).toLowerCase();
 
   /*
    * 跨级别占用判断用的身份键：只做规范化，绝不改写真实姓名、绝不合并 playerId。

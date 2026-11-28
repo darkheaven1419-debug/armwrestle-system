@@ -181,17 +181,21 @@ test('导入校验：当前导出能原样往返', () => {
   assert.ok(l2.tables.some((t) => t.match));
 });
 
-test('批量添加：与已有选手同名会加后缀，不再产生重名', () => {
+test('批量添加：同级别重复姓名严格拒绝，绝不生成任何后缀', () => {
   const { W } = createApp();
   const { level } = makeLevel(W, 2);
+  const before = Object.keys(level.players).length;
   const result = W.batchAddPlayers(level, '选手01\n张三\n张三');
   const names = Object.values(level.players).map((p) => p.name);
 
-  assert.equal(new Set(names).size, names.length);
-  assert.ok(names.includes('选手01(2)'));
-  assert.ok(names.includes('张三'));
-  assert.ok(names.includes('张三(2)'));
+  assert.equal(Object.keys(level.players).length, before + 1, '只应新增张三一人');
+  assert.equal(names.includes('张三'), true);
+  assert.equal(names.some((n) => /[（(]\s*\d+\s*[）)]/.test(n)), false, '不得生成 (2)/（2）等后缀');
   assert.deepEqual([...result.dupes], ['选手01', '张三']);
+  assert.equal(
+    Array.from(result.duplicates, (d) => `${d.name}:${d.reason}`).join('|'),
+    '选手01:existing|张三:batch',
+  );
 });
 
 test('退赛识别：退赛为真，正常淘汰与总决赛负者为假', () => {

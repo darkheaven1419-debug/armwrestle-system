@@ -1039,6 +1039,31 @@ input[type="checkbox"] {
   line-height: 1.45;
 }
 
+/* 批量录入反馈：列出被拒绝的重复姓名与原因，不阻塞后续操作 */
+.batch-feedback {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--danger-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.batch-feedback-summary {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.batch-feedback-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--text-2);
+}
+
+.batch-feedback-list li { margin: 2px 0; }
+
 @media (max-width: 640px) {
   .table-next { margin: 0 8px 8px; padding: 8px 10px; }
   .table-next-name { font-size: 18px; }

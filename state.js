@@ -104,11 +104,64 @@
   };
 
   W.createPlayer = function createPlayer(name) {
-    const clean = truncateName(name, 30);
+    const clean = truncateName(W.cleanPlayerName(name), 30);
     return {
       id: uid(), name: clean, pinyin: getPinyin(clean), losses: 0,
       eliminatedAt: null, eliminatedSeq: null, dropRound: null, lStage: 0, placement: null, bracket: 'W',
     };
+  };
+
+  /*
+   * 同级别姓名是否已被占用。excludeId 用于改名：允许保持自己原来的姓名。
+   * 比较键做 NFC / 空白折叠 / 大小写归一；不删姓名内部的正常字符或标点。
+   */
+  W.playerNameTaken = function playerNameTaken(level, rawName, excludeId) {
+    const key = W.normalizeNameKey(rawName);
+    if (!key || !level || !level.players) return false;
+    for (const p of Object.values(level.players)) {
+      if (!p || p.id === excludeId) continue;
+      if (W.normalizeNameKey(p.name) === key) return true;
+    }
+    return false;
+  };
+
+  /*
+   * 单条添加选手：同级别重复姓名直接拒绝，不创建对象、不改原选手、不生成新 ID。
+   * 返回 { ok, player?, name?, reason? }。
+   */
+  W.addPlayer = function addPlayer(level, rawName) {
+    if (!level || !level.players) return { ok: false, reason: 'invalid' };
+    const cleaned = W.cleanPlayerName(rawName);
+    const display = truncateName(cleaned, 30);
+    if (!display) return { ok: false, reason: 'empty', name: '' };
+    if (W.playerNameTaken(level, display)) {
+      return { ok: false, reason: 'duplicate', name: display };
+    }
+    const p = W.createPlayer(display);
+    level.players[p.id] = p;
+    if (!Array.isArray(level.playerOrder)) level.playerOrder = [];
+    level.playerOrder.push(p.id);
+    return { ok: true, player: p, name: p.name };
+  };
+
+  /*
+   * 改名也遵守同级别查重：不能把选手改成另一个已存在的姓名；允许改成自己。
+   * 返回 { ok, player?, name?, reason? }。
+   */
+  W.renamePlayer = function renamePlayer(level, playerId, rawName) {
+    const p = level && level.players && hasOwn(level.players, playerId) ? level.players[playerId] : null;
+    if (!p) return { ok: false, reason: 'missing' };
+    const cleaned = W.cleanPlayerName(rawName);
+    const display = truncateName(cleaned, 30);
+    if (!display) return { ok: false, reason: 'empty', name: '' };
+    if (W.playerNameTaken(level, display, playerId)) {
+      return { ok: false, reason: 'duplicate', name: display };
+    }
+    if (p.name !== display) {
+      p.name = display;
+      p.pinyin = getPinyin(display);
+    }
+    return { ok: true, player: p, name: p.name };
   };
 
   /* ---- 查询辅助 ---- */
@@ -623,6 +676,34 @@
     }
     if (data.tournaments.length > 0 && tournaments.length === 0) return { error: '没有可导入的比赛数据' };
 
+    /*
+     * 导入安全校验：同一级别内不允许出现重复姓名。
+     * 这里只拒绝整次导入，不自动改名、不静默丢弃、不部分覆盖。
+     * 校验使用与录入完全相同的 NFC/空白折叠/大小写归一规则。
+     */
+    const nameConflicts = [];
+    for (const t of tournaments) {
+      for (const lv of t.levels || []) {
+        const seen = new Set();
+        for (const p of Object.values(lv.players || {})) {
+          const key = W.normalizeNameKey(p.name);
+          if (!key) continue;
+          if (seen.has(key)) {
+            nameConflicts.push(`「${t.name || '未命名赛事'} / ${lv.name || '未命名级别'}」${p.name}`);
+          } else {
+            seen.add(key);
+          }
+        }
+      }
+    }
+    if (nameConflicts.length) {
+      const shown = nameConflicts.slice(0, 8).join('；');
+      const more = nameConflicts.length > 8 ? ` 等 ${nameConflicts.length} 处` : '';
+      return {
+        error: `导入失败：存在同级别重复姓名（${shown}${more}）。系统不会自动改名或丢弃选手，请先修正名单后重新导入。`,
+      };
+    }
+
     return { state: { version: 1, tournaments, ui: normalizeUi(data.ui) }, warnings };
   };
 
@@ -632,44 +713,52 @@
   };
 
   /* ---- 选手操作 ---- */
-  // C6 + M6: 修复重复检测，合并为单次 pass
+  /*
+   * 批量添加选手：同级别姓名严格查重，绝不自动追加 (2)/（3）等后缀。
+   * - 已存在的选手、本批次中先出现的姓名都视为占用；
+   * - 重复项不创建选手、不修改原选手、不生成新 ID；
+   * - 返回 { added, dupes: [name...], duplicates: [{name, reason}], accepted }；
+   *   reason = 'existing'（本级别已存在）或 'batch'（本次批量名单中重复）。
+   */
   W.batchAddPlayers = function batchAddPlayers(level, text) {
+    if (!level || !level.players) return { added: 0, dupes: [], duplicates: [], accepted: [] };
     const raw = String(text || '');
-    const parts = raw.split(/[\n,，]+/g).map((s) => s.trim()).filter(Boolean);
-    const existingNames = new Map(); // normalized key -> count (0 = from existing players)
-    const dupes = [];
+    const parts = raw.split(/[\n,，]+/g)
+      .map((s) => W.cleanPlayerName(s))
+      .filter(Boolean);
 
-    // 预加载已有选手：计数为 1，表示这个名字已被占用
+    const occupied = new Map(); // key -> { name, source: 'existing' | 'batch' }
     for (const p of Object.values(level.players)) {
-      existingNames.set(normalizeNameKey(p.name), 1);
+      const key = W.normalizeNameKey(p.name);
+      if (key && !occupied.has(key)) occupied.set(key, { name: p.name, source: 'existing' });
     }
 
+    const duplicates = [];
+    const accepted = [];
     let added = 0;
-    for (const name of parts) {
-      const baseKey = normalizeNameKey(name);
-      const count = existingNames.get(baseKey) || 0;
-
-      let resolvedName;
-      if (count === 0) {
-        // 该姓名首次出现在本次输入中
-        resolvedName = name;
-        existingNames.set(baseKey, 1);
-      } else {
-        // 有重复，加后缀
-        let suffix = count + 1;
-        let testKey = `${baseKey}(${suffix})`;
-        while (existingNames.has(testKey)) { suffix++; testKey = `${baseKey}(${suffix})`; }
-        resolvedName = `${name}(${suffix})`;
-        existingNames.set(baseKey, suffix);
-        dupes.push(name);
+    if (!Array.isArray(level.playerOrder)) level.playerOrder = [];
+    for (const cleaned of parts) {
+      const display = truncateName(cleaned, 30);
+      if (!display) continue;
+      const key = W.normalizeNameKey(display);
+      const hit = occupied.get(key);
+      if (hit) {
+        duplicates.push({ name: display, reason: hit.source });
+        continue;
       }
-
-      const p = W.createPlayer(resolvedName);
+      occupied.set(key, { name: display, source: 'batch' });
+      const p = W.createPlayer(display);
       level.players[p.id] = p;
       level.playerOrder.push(p.id);
-      added++;
+      accepted.push(display);
+      added += 1;
     }
-    return { added, dupes };
+    return {
+      added,
+      dupes: duplicates.map((d) => d.name),
+      duplicates,
+      accepted,
+    };
   };
 
   /* 只打乱尚未开赛的参赛顺序；比赛开始后一律拒绝，避免影响已排定对阵 */
@@ -684,13 +773,18 @@
    * 返回 { added, dupes, shuffled }，方便 UI 给出准确反馈。
    */
   W.addPlayers = function addPlayers(level, text) {
-    if (!level || level.started) return { added: 0, dupes: [], shuffled: false };
+    if (!level || level.started) return { added: 0, dupes: [], duplicates: [], shuffled: false };
     const result = W.batchAddPlayers(level, text);
     let shuffled = false;
     if (result.added > 0 && level.autoShuffle !== false) {
       shuffled = W.shufflePlayerOrder(level);
     }
-    return { added: result.added, dupes: result.dupes, shuffled };
+    return {
+      added: result.added,
+      dupes: result.dupes,
+      duplicates: result.duplicates,
+      shuffled,
+    };
   };
 
   /*

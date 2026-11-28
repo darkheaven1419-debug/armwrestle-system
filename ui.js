@@ -14,6 +14,9 @@
   const modalFooter = document.getElementById('modalFooter');
   const modalCloseBtn = document.getElementById('modalCloseBtn');
 
+  /* 批量录入的最近一次反馈（按级别 id 暂存，不写入持久化数据）。 */
+  const batchFeedback = new Map();
+
   /* ---- Toast ---- */
   W.toast = function toast(msg) {
     const routeName = W.state?.ui?.route?.name;
@@ -1328,6 +1331,9 @@
           el('label', {}, ['批量添加选手']),
           (() => {
             const ta = el('textarea', { class: 'input', placeholder: '例如：\n张三\n李四, Wang Wu' });
+            const fb = batchFeedback.get(level.id);
+            // 只把被拒绝的重复姓名留在输入框，方便操作员核对与修改。
+            if (fb && fb.rejectedText) ta.value = fb.rejectedText;
             return el('div', {}, [
               ta,
               el('label', { class: 'checkline auto-shuffle-toggle', title: '整批添加完成后只打乱一次' }, [
@@ -1349,10 +1355,24 @@
                 el('button', { class: 'btn primary', 'data-action': 'add-players', onclick: () => {
                   if (level.started) return W.toast('比赛开始后不可添加选手');
                   const r = W.addPlayers(level, ta.value);
-                  if (!r.added) { W.toast(r.dupes.length ? '没有新增选手（可能全部重名）' : '请先输入选手姓名'); return; }
-                  if (r.dupes.length) W.toast(`同名已加后缀：${r.dupes.join('、')}`);
-                  W.toast(`已添加 ${r.added} 名选手` + (r.shuffled ? '，已自动打乱' : ''));
-                  ta.value = ''; W.saveState(); W.render();
+                  if (!r.added && !r.duplicates.length) { W.toast('请先输入选手姓名'); return; }
+                  const rejectedText = r.duplicates.map((d) => d.name).join('\n');
+                  if (r.duplicates.length) {
+                    batchFeedback.set(level.id, {
+                      added: r.added,
+                      duplicates: r.duplicates,
+                      rejectedText,
+                    });
+                  } else {
+                    batchFeedback.delete(level.id);
+                  }
+                  ta.value = rejectedText;
+                  const parts = [];
+                  if (r.added) parts.push(`已添加 ${r.added} 人`);
+                  if (r.duplicates.length) parts.push(`跳过 ${r.duplicates.length} 个重复姓名`);
+                  W.toast(parts.join('，') + (r.shuffled ? '（已自动打乱）' : ''));
+                  W.saveState();
+                  W.render();
                 } }, ['添加']),
                 // M10: 随机抽签（手动入口保留）
                 el('button', { class: 'btn', 'data-action': 'manual-shuffle', onclick: () => {
@@ -1362,6 +1382,17 @@
                   W.toast('已随机抽签（种子顺序已打乱）'); W.saveState(); W.render();
                 } }, ['随机抽签']),
               ]),
+              fb && fb.duplicates.length
+                ? el('div', { class: 'batch-feedback', role: 'status', 'aria-live': 'polite' }, [
+                  el('div', { class: 'batch-feedback-summary' }, [
+                    (fb.added > 0 ? `成功添加 ${fb.added} 人，跳过` : '未添加选手，跳过')
+                    + ` ${fb.duplicates.length} 个重复姓名。`,
+                  ]),
+                  el('ul', { class: 'batch-feedback-list' }, fb.duplicates.map((d) => el('li', {}, [
+                    `${d.name}：${d.reason === 'existing' ? '本级别已存在。' : '本次批量名单中重复。'}`,
+                  ]))),
+                ])
+                : null,
             ]);
           })(),
         ]),
@@ -1401,7 +1432,18 @@
     return el('div', { class: 'list-item' }, [
       el('div', { class: 'stack' }, [el('div', { class: 'name' }, [p.name]), el('div', { class: 'py' }, [p.pinyin || ''])]),
       el('div', { class: 'row' }, [
-        el('button', { class: 'btn small', onclick: () => { const n = prompt('修改姓名', p.name); if (n !== null) { p.name = (n || '').trim() || p.name; p.pinyin = W.getPinyin(p.name); W.saveState(); W.render(); } } }, ['修改']),
+        el('button', { class: 'btn small', onclick: () => {
+          const n = prompt('修改姓名', p.name);
+          if (n === null) return;
+          const r = W.renamePlayer(level, p.id, n);
+          if (!r.ok) {
+            if (r.reason === 'duplicate') return alert(`修改失败：本级别已存在「${r.name}」，不能改成重复姓名。`);
+            if (r.reason === 'empty') return W.toast('姓名不能为空');
+            return W.toast('无法修改姓名');
+          }
+          W.saveState();
+          W.render();
+        } }, ['修改']),
         // N5: 开始后允许退赛
         level.started
           ? el('button', { class: 'btn small danger', onclick: () => {
