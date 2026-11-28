@@ -74,6 +74,11 @@
       if (evt.type === 'matchesGenerated') W.toast(`${evt.bracket === 'W' ? '胜者组' : '败者组'}生成 ${evt.count} 场对阵`);
       else if (evt.type === 'tableAdjusted') W.toast(`桌子数自动调整为 ${evt.count} 张`);
       else if (evt.type === 'bye') W.toast(`${evt.name} 轮空直接晋级`);
+      else if (evt.type === 'loserRematch') {
+        for (const p of evt.pairs || []) {
+          W.toast(`注意：${p.n1} 与 ${p.n2} 此前交手过，本轮不存在完整的无重复对阵方案。`);
+        }
+      }
       else if (evt.type === 'started') W.toast('比赛已开始');
       else if (evt.type === 'stage') {
         showBannerModal(evt.stage === 'top8' ? '前8强诞生' : '前3强诞生',
@@ -1623,6 +1628,12 @@
       el('div', { class: 'table-next-hd' }, [
         el('span', { class: 'table-next-label' }, [`下一场 · 桌子 #${tableNo}`]),
         item ? el('span', { class: 'badge' }, [bracketLabel(item.bracket)]) : null,
+        item && item.rematch
+          ? el('span', {
+            class: 'badge danger',
+            title: `此前交手 ${item.rematchCount || 1} 次；本轮不存在完整的无重复对阵方案`,
+          }, ['曾交手'])
+          : null,
       ]),
       item
         ? el('div', { class: 'table-next-names' }, [
@@ -1644,6 +1655,12 @@
         el('div', { class: 'table-heading' }, [
           el('div', { class: 'title table-no' }, [`桌子 #${tableNo}`]),
           el('span', { class: `badge ${match ? 'warn' : level.finished ? 'ok' : ''}` }, [match ? bracketLabel(match.bracket) : level.finished ? '已结束' : '空闲']),
+          match && match.rematch
+            ? el('span', {
+              class: 'badge danger',
+              title: `此前交手 ${match.rematchCount || 1} 次；本轮不存在完整的无重复对阵方案`,
+            }, ['曾交手'])
+            : null,
         ]),
         el('button', { class: 'btn small ghost table-undo', 'data-action': 'undo-table', 'data-table-no': tableNo, title: '撤回本桌最近一场比赛', onclick: () => undoTableWin(level, tableNo) }, ['本桌撤回']),
       ]),

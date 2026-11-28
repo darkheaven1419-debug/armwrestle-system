@@ -424,6 +424,8 @@
         source: 'pending', tableNo: null, bracket: m.bracket,
         round: m.round ?? null, stage: m.stage ?? null,
         p1: m.p1, p2: m.p2, matchId: m.id || null,
+        rematch: m.rematch === true,
+        rematchCount: m.rematchCount || 0,
         waiting: false, crossBlocked: [],
       } : null);
     }
@@ -589,6 +591,9 @@
         events.push({ type: 'matchesGenerated', bracket: action.bracket, count: action.created });
       }
       if (action.byeName) events.push({ type: 'bye', name: action.byeName });
+      if (action.rematchPairs && action.rematchPairs.length) {
+        events.push({ type: 'loserRematch', pairs: action.rematchPairs });
+      }
       // 只有轮空推进、没有生成比赛时，继续循环；否则下一轮循环会因
       // “有比赛未完成”而自然停下。
       if (action.created === 0 && action.advanced === 0) return;
@@ -626,9 +631,325 @@
     return { created, byeName, advanced: 0, bracket: 'W' };
   }
 
+  /* ---- 败者组历史对手规避配对 ---- */
+
+  const BYE_VERTEX = '\u0000bye';
+  const REMATCH_PAIR_WEIGHT = 1e9;    // 一对重复对手，远大于交手次数
+  const REMATCH_MEETING_WEIGHT = 1e6; // 历史交手次数
+  const REMATCH_RANDOM_WEIGHT = 1000; // 同代价随机，保留抽签多样性
+  const REMATCH_SMALL_LIMIT = 21;     // 顶点数 ≤ 21 时用子集 DP（精确）
+  const REMATCH_COMPONENT_LIMIT = 10; // 单个历史连边分量上限（穷举所有匹配）
+
+  function pairKey(a, b) {
+    return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+  }
+
+  /*
+   * 历史交手关系：只统计 level.history 中已完成的正式比赛。
+   * - 不区分胜者组/败者组、不区分胜负；
+   * - 撤回会恢复 history 快照，被撤销的比赛不会残留为交手记录；
+   * - 正在桌上或尚未开始的 pending 比赛不算“曾经交手”。
+   */
+  function historyMeetingCounts(level) {
+    const counts = new Map();
+    const list = Array.isArray(level.history) ? level.history : [];
+    for (const h of list) {
+      if (!h || !h.p1 || !h.p2 || h.p1 === h.p2) continue;
+      const key = pairKey(h.p1, h.p2);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  }
+
+  /*
+   * 败者组配对求解（纯函数，不修改 level）。
+   *
+   * 目标（按优先级）：
+   * 1. 尽可能让所有对阵双方都没有历史交手；
+   * 2. 无法做到时，最少化“重复对手的对数”；
+   * 3. 再最少化这些对阵的历史交手总次数；
+   * 4. 所有并列最优方案中随机选择，保留抽签随机性。
+   *
+   * 算法：
+   * - 候选人数（含轮空占位）≤ 21：对子集做精确 DP，得到全局最优配对；
+   * - 更大：按“历史交手边”把选手拆成连通分量。分量之间任意配对都没有历史，
+   *   因此只需在分量内穷举匹配，再用 DP 组合各分量的“留给外部配对数”，
+   *   最后把剩余顶点跨分量免费配对。该分解对稀疏历史图是精确且高效的。
+   * - 极端稠密历史图（单分量 > 10）才退回随机贪心 + 2-opt，并标记 degraded；
+   *   正常双败赛程不会出现这种历史结构。
+   *
+   * 轮空：人数为奇数时加入一个虚拟顶点，与任意选手配对代价为 0；
+   * 虚拟顶点的对手就是轮空者，因此轮空选择也纳入整体最优与随机。
+   */
+  W.planLoserStagePairs = function planLoserStagePairs(level, candidateIds) {
+    const ids = (Array.isArray(candidateIds) ? candidateIds : [])
+      .filter((id) => hasOwn(level.players, id));
+    if (ids.length < 2) {
+      return { pairs: [], byeId: ids.length === 1 ? ids[0] : null, rematchPairs: [], degraded: false };
+    }
+
+    const meetings = historyMeetingCounts(level);
+
+    // 快速路径：候选之间完全没有历史交手时，与旧行为一致——洗牌后直接两两配对。
+    const hasAnyRematch = ids.some((a, i) => ids.slice(i + 1).some((b) => (meetings.get(pairKey(a, b)) || 0) > 0));
+    if (!hasAnyRematch) {
+      const pool = W.shuffle(ids);
+      const byeId = pool.length % 2 === 1 ? pool.pop() : null;
+      const pairs = [];
+      for (let i = 0; i + 1 < pool.length; i += 2) {
+        pairs.push({ p1: pool[i], p2: pool[i + 1], count: 0 });
+      }
+      return { pairs, byeId, rematchPairs: [], degraded: false };
+    }
+
+    const scoreCache = new Map();
+    const meetingOf = (a, b) => {
+      if (a === BYE_VERTEX || b === BYE_VERTEX) return 0;
+      return meetings.get(pairKey(a, b)) || 0;
+    };
+    const scoreOf = (a, b) => {
+      const key = pairKey(a, b);
+      if (scoreCache.has(key)) return scoreCache.get(key);
+      const count = meetingOf(a, b);
+      const value = (count > 0 ? REMATCH_PAIR_WEIGHT : 0)
+        + count * REMATCH_MEETING_WEIGHT
+        + Math.floor(Math.random() * REMATCH_RANDOM_WEIGHT);
+      scoreCache.set(key, value);
+      return value;
+    };
+
+    const needBye = ids.length % 2 === 1;
+    const vertices = W.shuffle(needBye ? ids.concat([BYE_VERTEX]) : ids.slice());
+
+    /* 子集 DP：返回 [{p1,p2}]；无解返回 null。 */
+    const solveSmall = (list) => {
+      const n = list.length;
+      if (n > REMATCH_SMALL_LIMIT) return null;
+      const total = 1 << n;
+      const score = new Float64Array(total).fill(NaN);
+      const partner = new Int8Array(total).fill(-1);
+      score[0] = 0;
+      const go = (mask) => {
+        if (!Number.isNaN(score[mask])) return score[mask];
+        let i = 0;
+        while (i < n && !(mask & (1 << i))) i += 1;
+        let best = Infinity;
+        let bestJ = -1;
+        for (let j = i + 1; j < n; j += 1) {
+          if (!(mask & (1 << j))) continue;
+          const sub = go(mask & ~(1 << i) & ~(1 << j));
+          if (!Number.isFinite(sub)) continue;
+          const s = scoreOf(list[i], list[j]) + sub;
+          if (s < best) { best = s; bestJ = j; }
+        }
+        score[mask] = best;
+        partner[mask] = bestJ;
+        return best;
+      };
+      const full = total - 1;
+      if (!Number.isFinite(go(full))) return null;
+      const out = [];
+      let mask = full;
+      while (mask) {
+        let i = 0;
+        while (i < n && !(mask & (1 << i))) i += 1;
+        const j = partner[mask];
+        if (j < 0) return null;
+        out.push([list[i], list[j]]);
+        mask &= ~(1 << i);
+        mask &= ~(1 << j);
+      }
+      return out;
+    };
+
+    /* 按历史交手边分连通分量，分量内穷举匹配，再跨分量组合。 */
+    const solveComponents = (list) => {
+      const n = list.length;
+      const adj = list.map(() => []);
+      for (let a = 0; a < n; a += 1) {
+        for (let b = a + 1; b < n; b += 1) {
+          if (meetingOf(list[a], list[b]) > 0) { adj[a].push(b); adj[b].push(a); }
+        }
+      }
+      const comps = [];
+      const seen = new Array(n).fill(false);
+      for (let s = 0; s < n; s += 1) {
+        if (seen[s]) continue;
+        const comp = [];
+        const stack = [s];
+        seen[s] = true;
+        while (stack.length) {
+          const v = stack.pop();
+          comp.push(v);
+          for (const u of adj[v]) if (!seen[u]) { seen[u] = true; stack.push(u); }
+        }
+        comps.push(W.shuffle(comp));
+      }
+      if (comps.some((c) => c.length > REMATCH_COMPONENT_LIMIT)) return null;
+
+      const options = comps.map((comp) => {
+        const out = [];
+        const rec = (remaining, pairs, leftover, cost) => {
+          if (!remaining.length) { out.push({ pairs, leftover, cost }); return; }
+          const [v, ...rest] = remaining;
+          rec(rest, pairs, leftover.concat([v]), cost);
+          for (let k = 0; k < rest.length; k += 1) {
+            const u = rest[k];
+            const nr = rest.slice(0, k).concat(rest.slice(k + 1));
+            rec(nr, pairs.concat([[v, u]]), leftover, cost + scoreOf(list[v], list[u]));
+          }
+        };
+        rec(comp, [], [], 0);
+        return W.shuffle(out);
+      });
+
+      // 状态：总剩余 L、单分量最大剩余 M；值：最小代价 + 选择路径。
+      let dp = new Map([['0|0', { cost: 0, picks: [] }]]);
+      for (let ci = 0; ci < comps.length; ci += 1) {
+        const next = new Map();
+        for (const [key, state] of dp) {
+          const [L, M] = key.split('|').map(Number);
+          for (let oi = 0; oi < options[ci].length; oi += 1) {
+            const opt = options[ci][oi];
+            const nl = L + opt.leftover.length;
+            const nm = Math.max(M, opt.leftover.length);
+            const nk = `${nl}|${nm}`;
+            const nc = state.cost + opt.cost;
+            const prev = next.get(nk);
+            if (!prev || nc < prev.cost) {
+              next.set(nk, { cost: nc, picks: state.picks.concat([{ ci, oi }]) });
+            }
+          }
+        }
+        dp = next;
+      }
+      let best = null;
+      for (const [key, state] of dp) {
+        const [L, M] = key.split('|').map(Number);
+        if (L % 2 !== 0) continue;
+        if (L > 0 && M * 2 > L) continue; // 剩余顶点必须能全部跨分量配对
+        if (!best || state.cost < best.cost) best = state;
+      }
+      if (!best) return null;
+
+      const pairs = [];
+      const groups = [];
+      for (const { ci, oi } of best.picks) {
+        const opt = options[ci][oi];
+        for (const [a, b] of opt.pairs) pairs.push([list[a], list[b]]);
+        if (opt.leftover.length) {
+          groups.push(W.shuffle(opt.leftover.map((i) => list[i])));
+        }
+      }
+      let byeId = null;
+      while (groups.some((g) => g.length)) {
+        const active = W.shuffle(groups.filter((g) => g.length))
+          .sort((x, y) => y.length - x.length);
+        if (active.length < 2) return null;
+        const g1 = active[0];
+        const g2 = active[1];
+        const a = g1.pop();
+        const b = g2.pop();
+        if (a === BYE_VERTEX) byeId = b;
+        else if (b === BYE_VERTEX) byeId = a;
+        else pairs.push([a, b]);
+      }
+      return { pairs, byeId };
+    };
+
+    /* 极端兜底：随机贪心 + 2-opt，仍保证完整合法配对，只是不保证全局最优。 */
+    const solveGreedy = (list) => {
+      const arr = W.shuffle(list.slice());
+      const pairs = [];
+      let byeId = null;
+      while (arr.length > 1) {
+        const a = arr.pop();
+        if (a === BYE_VERTEX) {
+          const k = Math.floor(Math.random() * arr.length);
+          byeId = arr.splice(k, 1)[0];
+          continue;
+        }
+        let bi = -1;
+        let bs = Infinity;
+        for (let i = 0; i < arr.length; i += 1) {
+          const s = scoreOf(a, arr[i]);
+          if (s < bs) { bs = s; bi = i; }
+        }
+        if (bi === -1) break;
+        const b = arr.splice(bi, 1)[0];
+        if (b === BYE_VERTEX) byeId = a;
+        else pairs.push([a, b]);
+      }
+      if (arr.length === 1 && !byeId) byeId = arr[0];
+      for (let pass = 0; pass < 20; pass += 1) {
+        let improved = false;
+        for (let i = 0; i < pairs.length; i += 1) {
+          for (let j = i + 1; j < pairs.length; j += 1) {
+            const [a, b] = pairs[i];
+            const [c, d] = pairs[j];
+            const cur = meetingOf(a, b) + meetingOf(c, d);
+            const alt1 = meetingOf(a, c) + meetingOf(b, d);
+            const alt2 = meetingOf(a, d) + meetingOf(b, c);
+            if (alt1 < cur || alt2 < cur) {
+              if (alt1 <= alt2) { pairs[i] = [a, c]; pairs[j] = [b, d]; }
+              else { pairs[i] = [a, d]; pairs[j] = [b, c]; }
+              improved = true;
+            }
+          }
+        }
+        if (!improved) break;
+      }
+      return { pairs, byeId, degraded: true };
+    };
+
+    let result = null;
+    let degraded = false;
+    const small = solveSmall(vertices);
+    if (small) {
+      let byeId = null;
+      const pairs = [];
+      for (const [a, b] of small) {
+        if (a === BYE_VERTEX) byeId = b;
+        else if (b === BYE_VERTEX) byeId = a;
+        else pairs.push([a, b]);
+      }
+      result = { pairs, byeId };
+    } else {
+      result = solveComponents(vertices);
+    }
+    if (!result) { result = solveGreedy(vertices); degraded = true; }
+
+    // 兜底保护：奇数人数必须有且只有一个轮空；奇数个顶点却拿不到 bye 时，随机指定。
+    if (needBye && !result.byeId) {
+      const usedIds = new Set(result.pairs.flat());
+      const spare = vertices.find((v) => v !== BYE_VERTEX && !usedIds.has(v));
+      if (spare) result.byeId = spare;
+    }
+
+    const pairItems = W.shuffle(result.pairs).map(([p1, p2]) => ({
+      p1, p2, count: meetingOf(p1, p2),
+    }));
+    const rematchPairs = pairItems
+      .filter((p) => p.count > 0)
+      .map((p) => ({
+        p1: p.p1,
+        p2: p.p2,
+        count: p.count,
+        n1: hasOwn(level.players, p.p1) ? level.players[p.p1].name : '',
+        n2: hasOwn(level.players, p.p2) ? level.players[p.p2].name : '',
+      }));
+    return {
+      pairs: pairItems,
+      byeId: result.byeId || null,
+      rematchPairs,
+      degraded,
+    };
+  };
+
   /*
    * 只生成当前 L 阶段：lStage === stage-1 的选手（上一阶段胜者 + 本轮
    * 刚从 W 落下来的选手）。人数为奇数时，一人轮空并直接推进到下一阶段。
+   * 配对使用 planLoserStagePairs：优先避开历史对手，但不改变任何晋级规则。
    */
   function createLoserStagePairings(level, stage) {
     const used = W.participantsInUse(level);
@@ -641,33 +962,38 @@
       })
       .map((p) => p.id);
     if (candidates.length === 0) {
-      return { created: 0, byeName: null, advanced: 0, bracket: 'L', stage };
+      return { created: 0, byeName: null, advanced: 0, bracket: 'L', stage, rematchPairs: [] };
     }
-    const pool = shuffle(candidates);
+
+    const plan = W.planLoserStagePairs(level, candidates);
     let byeName = null;
     let advanced = 0;
-    if (pool.length % 2 === 1) {
-      const byeIdx = Math.floor(Math.random() * pool.length);
-      const byeId = pool.splice(byeIdx, 1)[0];
-      const p = hasOwn(level.players, byeId) ? level.players[byeId] : null;
+    if (plan.byeId) {
+      const p = hasOwn(level.players, plan.byeId) ? level.players[plan.byeId] : null;
       if (p) {
         p.lStage = stage;
         byeName = p.name;
         advanced = 1;
         if (!Array.isArray(level.byes)) level.byes = [];
-        level.byes.push({ playerId: byeId, bracket: 'L', round: null, stage, at: now() });
+        level.byes.push({ playerId: plan.byeId, bracket: 'L', round: null, stage, at: now() });
       }
     }
+
     let created = 0;
-    for (let i = 0; i < pool.length; i += 2) {
-      const p1 = pool[i], p2 = pool[i + 1];
+    for (const item of plan.pairs) {
+      const p1 = item.p1, p2 = item.p2;
       if (!p1 || !p2) continue;
       level.pendingMatches.push({
         id: uid(), createdAt: now(), bracket: 'L', stage, p1, p2, tableNo: null,
+        rematch: item.count > 0,
+        rematchCount: item.count || 0,
       });
       created += 1;
     }
-    return { created, byeName, advanced, bracket: 'L', stage };
+    return {
+      created, byeName, advanced, bracket: 'L', stage,
+      rematchPairs: plan.rematchPairs,
+    };
   }
 
   /*

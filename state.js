@@ -356,6 +356,9 @@
       // 每桌“下一场”预约：只影响排桌先后，不改变双败对阵关系；旧数据没有时视为未预约。
       nextTableNo: Number.isInteger(raw.nextTableNo) && raw.nextTableNo >= 1 && raw.nextTableNo <= 3
         ? raw.nextTableNo : null,
+      // 败者组“无法完全避开历史对手”的标记；只做提示，不参与任何晋级计算。
+      rematch: raw.rematch === true,
+      rematchCount: Number.isInteger(raw.rematchCount) && raw.rematchCount > 0 ? raw.rematchCount : 0,
       round: bracket === 'W' && typeof raw.round === 'number' && Number.isFinite(raw.round) ? raw.round : null,
       stage: bracket === 'L' && typeof raw.stage === 'number' && Number.isFinite(raw.stage) ? raw.stage : null,
     };
