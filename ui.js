@@ -1548,65 +1548,27 @@
    * 数据仍来自 W.getMatchupView(level)，赛程结算后随 W.render() 自动更新。
    */
   function renderMiniNextUp(level, view) {
-    // 多级别控制台传入全局计划算出的 view，保证预览与实际排桌同源。
+    // 多级别控制台传入全局计划算出的 view；每级别固定 1 桌，取桌子 #1 的下一场。
     const v = view || W.getMatchupView(level);
-    const items = nextItemsOf(v);
+    const hasPerTable = !!(v && v.tableNext && typeof v.tableNext.get === 'function');
+    const perTable = hasPerTable ? v.tableNext.get(1) : undefined;
+    const items = hasPerTable
+      ? (perTable ? [perTable] : [])
+      : nextItemsOf(v);
     const anyCross = items.some(nextItemCross);
     const allWaiting = items.length > 0 && items.every((i) => i.waiting);
     const cls = 'mini-next' + (items.length ? '' : ' empty') + (allWaiting ? ' waiting' : '') + (anyCross ? ' cross-wait' : '');
     const showOrder = items.length > 1 || level.tables.length > 1;
+    const emptyText = hasPerTable && !perTable
+      ? (level.finished ? '本级别比赛已结束' : tableNextEmptyText(level))
+      : nextEmptyText(level, v);
     return el('section', { class: cls, 'data-next-level-id': level.id, 'aria-live': 'polite' }, [
-      el('div', { class: 'mini-next-label' }, [items.length > 1 ? '候场队列' : '下一组上场']),
+      el('div', { class: 'mini-next-label' }, [items.length > 1 ? '下一场队列' : '下一组上场']),
       items.length
         ? (items.length > 1
           ? el('div', { class: 'mini-next-list', role: 'list' }, items.map((item, i) => miniNextItem(level, item, i, true)))
           : miniNextItem(level, items[0], 0, showOrder))
-        : el('div', { class: 'mini-next-empty' }, [nextEmptyText(level, v)]),
-    ]);
-  }
-
-  /*
-   * 单级别页面只保留一条「下一组上场」。
-   * 当前比赛已经完整显示在每张桌卡里，不再重复一块「当前对阵」占首屏。
-   */
-  function renderNextUpBar(level, blocked) {
-    // 单级别详情页：同一赛事还有其他进行中的级别时，blocked 非空。
-    const view = W.getMatchupView(level, blocked);
-    const items = nextItemsOf(view);
-    const anyCross = items.some(nextItemCross);
-    const allWaiting = items.length > 0 && items.every((i) => i.waiting);
-    const cls = 'next-up-bar' + (items.length ? '' : ' empty') + (allWaiting ? ' waiting' : '') + (anyCross ? ' cross-wait' : '');
-    // 多桌时即使只有一组也标“候场 1”，让操作员知道这是排队上场而不是当前比赛。
-    const showOrder = items.length > 1 || level.tables.length > 1;
-    const single = items.length
-      ? el('div', { class: 'next-up-main' }, [
-        showOrder ? el('span', { class: 'next-up-order' }, ['候场 1']) : null,
-        el('div', { class: 'next-up-names' }, [
-          el('span', { class: 'next-up-name', 'data-player-id': items[0].p1 }, [matchupName(level, items[0].p1)]),
-          el('span', { class: 'next-up-vs' }, ['VS']),
-          el('span', { class: 'next-up-name', 'data-player-id': items[0].p2 }, [matchupName(level, items[0].p2)]),
-        ]),
-        el('span', { class: 'next-up-meta' }, [matchupMeta(items[0])]),
-      ])
-      : el('div', { class: 'next-up-empty' }, [nextEmptyText(level, view)]);
-    return el('section', { class: cls, 'data-next-level-id': level.id, 'aria-label': '下一组上场', 'aria-live': 'polite' }, [
-      el('span', { class: 'next-up-label' }, [items.length > 1 ? '候场队列' : '下一组上场']),
-      items.length > 1
-        ? el('div', { class: 'next-up-list', role: 'list' }, items.map((item, i) => el('div', {
-          class: 'next-up-item' + (item.waiting ? ' waiting' : '') + (nextItemCross(item) ? ' cross-wait' : ''),
-          role: 'listitem',
-          'data-match-id': item.matchId || '',
-          'data-order': i + 1,
-        }, [
-          el('span', { class: 'next-up-order' }, [`候场 ${i + 1}`]),
-          el('div', { class: 'next-up-names' }, [
-            el('span', { class: 'next-up-name', 'data-player-id': item.p1 }, [matchupName(level, item.p1)]),
-            el('span', { class: 'next-up-vs' }, ['VS']),
-            el('span', { class: 'next-up-name', 'data-player-id': item.p2 }, [matchupName(level, item.p2)]),
-          ]),
-          el('span', { class: 'next-up-meta' }, [matchupMeta(item)]),
-        ])))
-        : single,
+        : el('div', { class: 'mini-next-empty' }, [emptyText]),
     ]);
   }
 
@@ -1615,6 +1577,10 @@
     if (!level.tables.length) for (let i = 0; i < Math.min(tableCount, level.maxTables); i++) level.tables.push({ tableNo: i + 1, match: null, undo: [] });
     const busy = level.tables.filter((t) => t.match).length;
     const gridClass = 'arena-grid' + (level.tables.length >= 2 ? ' multi' : ' single');
+    // 每桌下一场来自引擎预约（不是 UI 自己排序），渲染在各自桌子卡片内。
+    const nextMap = level.started && !level.finished
+      ? W.getTableNextMap(level, blocked)
+      : new Map();
     return el('div', { class: 'arena-wrap' }, [
       el('div', { class: 'card arena-card' }, [
         el('div', { class: 'card-hd arena-hd' }, [
@@ -1625,9 +1591,8 @@
             el('span', { class: 'badge' }, [`当前 ${level.tables.length}`]),
           ]),
         ]),
-        el('div', { class: 'card-bd arena-bd' }, [el('div', { class: gridClass }, level.tables.map((t) => renderTable(level, t.tableNo)))]),
+        el('div', { class: 'card-bd arena-bd' }, [el('div', { class: gridClass }, level.tables.map((t) => renderTable(level, t.tableNo, nextMap.get(t.tableNo))))]),
       ]),
-      renderNextUpBar(level, blocked),
     ]);
   }
 
@@ -1635,7 +1600,42 @@
     return level.started ? '空闲，等待自动排桌。' : '开始比赛后将自动排桌。';
   }
 
-  function renderTable(level, tableNo) {
+  function tableNextEmptyText(level) {
+    if (level.grandFinal && !level.grandFinal.completed) return '总决赛进行中，暂无下一场';
+    return '等待其他比赛结果，暂未确定下一场对阵';
+  }
+
+  /*
+   * 每张桌子卡片内部的“下一场”区域。
+   * item 直接来自 W.getTableNextMap(level)，因此显示的 matchId 就是该桌
+   * 空出来后真正会接上的那一场；这里只负责呈现，不参与任何排序。
+   */
+  function renderTableNext(level, tableNo, item) {
+    if (!level.started || level.finished) return null;
+    const cross = nextItemCross(item);
+    return el('div', {
+      class: 'table-next' + (item ? '' : ' waiting') + (cross ? ' cross-wait' : ''),
+      'data-table-no': tableNo,
+      'data-match-id': item ? (item.matchId || '') : '',
+      role: 'status',
+      'aria-live': 'polite',
+    }, [
+      el('div', { class: 'table-next-hd' }, [
+        el('span', { class: 'table-next-label' }, [`下一场 · 桌子 #${tableNo}`]),
+        item ? el('span', { class: 'badge' }, [bracketLabel(item.bracket)]) : null,
+      ]),
+      item
+        ? el('div', { class: 'table-next-names' }, [
+          el('span', { class: 'table-next-name', 'data-player-id': item.p1 }, [matchupName(level, item.p1)]),
+          el('span', { class: 'table-next-vs' }, ['VS']),
+          el('span', { class: 'table-next-name', 'data-player-id': item.p2 }, [matchupName(level, item.p2)]),
+        ])
+        : el('div', { class: 'table-next-empty' }, [tableNextEmptyText(level)]),
+      item ? el('div', { class: 'table-next-hint' }, ['本桌比赛结束后上场']) : null,
+    ]);
+  }
+
+  function renderTable(level, tableNo, nextItem) {
     const t = level.tables.find((x) => x.tableNo === tableNo), match = t?.match;
     W.computePlacements(level);
     const champ = Object.values(level.players).find((p) => p.placement === 1);
@@ -1648,6 +1648,7 @@
         el('button', { class: 'btn small ghost table-undo', 'data-action': 'undo-table', 'data-table-no': tableNo, title: '撤回本桌最近一场比赛', onclick: () => undoTableWin(level, tableNo) }, ['本桌撤回']),
       ]),
       el('div', { class: 'card-bd' }, [match ? renderMatchPanel(level, tableNo, match) : (level.finished && champ ? renderChampionPanel(champ) : el('div', { class: 'empty-state' }, [idleTableText(level)]))]),
+      renderTableNext(level, tableNo, nextItem),
     ]);
   }
 

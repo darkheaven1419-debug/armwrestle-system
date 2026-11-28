@@ -107,11 +107,12 @@ test('B 只结算桌子 1：桌子 2 的比赛、选手、状态完全不变', (
   const { level } = makeLevel(W, 19, { maxTables: 2 });
   startLevel(W, level);
 
-  const before = W.getMatchupView(level);
   const t1 = tableSnapshot(level, 1);
   const t2 = tableSnapshot(level, 2);
-  const nextId = before.nextList[0].matchId;
-  const nextNextId = before.nextList[1].matchId;
+  const beforeNext = W.getTableNextMap(level);
+  const t1Next = beforeNext.get(1);
+  const t2Next = beforeNext.get(2);
+  assert.ok(t1Next && t2Next, '两桌都应有下一场');
   const historyBefore = level.history.length;
 
   const events = W.resolveMatch(level, 1, t1.p1, t1.id);
@@ -123,12 +124,13 @@ test('B 只结算桌子 1：桌子 2 的比赛、选手、状态完全不变', (
   advance(W, level);
 
   assert.deepEqual(tableSnapshot(level, 2), t2, '自动排桌后桌子 2 仍不得变化');
-  assert.equal(tableSnapshot(level, 1).id, nextId, '桌子 1 应接上原来的候场第一组');
+  assert.equal(tableSnapshot(level, 1).id, t1Next.matchId, '桌子 1 应接上自己显示的下一场');
   assert.equal(level.history.length, historyBefore + 1, '完成场次只能 +1');
 
-  const after = W.getMatchupView(level);
-  assert.equal(after.nextList[0].matchId, nextNextId, '候场列表应整体前移一组');
-  assert.equal(after.nextList.some((i) => i.matchId === t1.id || i.matchId === t2.id), false);
+  const afterNext = W.getTableNextMap(level);
+  assert.equal(afterNext.get(2).matchId, t2Next.matchId, '桌子 2 的下一场不得变化');
+  assert.notEqual(afterNext.get(1).matchId, t1Next.matchId, '桌子 1 的下一场应刷新');
+  assert.notEqual(afterNext.get(1).matchId, afterNext.get(2).matchId, '两桌下一场不得重复');
   assertNoDuplicateIds(level);
   assertNoDuplicatePlayers(level);
 });
@@ -141,7 +143,10 @@ test('C 只结算桌子 2：桌子 1 完全不变', () => {
 
   const t1 = tableSnapshot(level, 1);
   const t2 = tableSnapshot(level, 2);
-  const nextId = W.getMatchupView(level).nextList[0].matchId;
+  const beforeNext = W.getTableNextMap(level);
+  const t1Next = beforeNext.get(1);
+  const t2Next = beforeNext.get(2);
+  assert.ok(t1Next && t2Next);
 
   const events = W.resolveMatch(level, 2, t2.p1, t2.id);
   assert.ok(events.length > 0);
@@ -150,7 +155,10 @@ test('C 只结算桌子 2：桌子 1 完全不变', () => {
   advance(W, level);
 
   assert.deepEqual(tableSnapshot(level, 1), t1, '自动排桌后桌子 1 仍不得变化');
-  assert.equal(tableSnapshot(level, 2).id, nextId, '桌子 2 应接上候场第一组');
+  assert.equal(tableSnapshot(level, 2).id, t2Next.matchId, '桌子 2 应接上自己显示的下一场');
+  const afterNext = W.getTableNextMap(level);
+  assert.equal(afterNext.get(1).matchId, t1Next.matchId, '桌子 1 的下一场不得变化');
+  assert.notEqual(afterNext.get(2).matchId, t2Next.matchId, '桌子 2 的下一场应刷新');
   assertNoDuplicateIds(level);
   assertNoDuplicatePlayers(level);
 });

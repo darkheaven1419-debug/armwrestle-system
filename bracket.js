@@ -315,6 +315,121 @@
     return view;
   };
 
+  /* 当前桌上（含未完成总决赛）占用的选手集合。 */
+  function playersOnTables(level) {
+    const used = new Set();
+    for (const t of level.tables || []) {
+      const m = t && t.match;
+      if (m?.p1) used.add(m.p1);
+      if (m?.p2) used.add(m.p2);
+    }
+    const gf = level.grandFinal;
+    if (gf && !gf.completed) {
+      if (gf.p1) used.add(gf.p1);
+      if (gf.p2) used.add(gf.p2);
+    }
+    return used;
+  }
+
+  /*
+   * 每桌「下一场」的唯一分配实现（只读，不修改任何比赛/偏好）。
+   *
+   * 输入是当前已经可上场的真实队列（collectNextPending），输出是
+   * Map<tableNo, match>：哪张桌子空闲后应该接哪一场。
+   *
+   * 分配规则：
+   * 1) 空闲桌优先：有空桌时先给它安排比赛，可赛对阵不能留在队列里闲置；
+   * 2) 已经展示给裁判的 nextTableNo 预约优先保留——只要那张桌子还在、
+   *    这场仍然满足晋级条件且选手空闲，就不换人、不换桌；
+   * 3) 其余桌子按桌号顺序接队列里最前面的剩余比赛；
+   * 4) 同一场不会分配给两张桌子，两名选手不会同时出现在两组候场。
+   *
+   * 这就是“本桌显示的下一场 == 本桌空出来后实际接上的比赛”的数据来源。
+   */
+  function computeTableUpcoming(level, blocked) {
+    const tables = (Array.isArray(level.tables) ? level.tables.slice() : [])
+      .filter(Boolean)
+      .sort((a, b) => a.tableNo - b.tableNo);
+    const pending = pendingOf(level);
+    const inUse = playersOnTables(level);
+    const limit = Math.max(1, pending.length);
+    const collected = collectNextPending(level, inUse, blocked, limit);
+    const candidates = collected.items
+      .map((p) => pending[p.index])
+      .filter(Boolean);
+
+    const assigned = new Map();
+    const usedIds = new Set();
+    const empty = tables.filter((t) => !t.match);
+    const busy = tables.filter((t) => t.match);
+
+    /*
+     * 1) 空闲桌优先：有空桌却让可赛对阵留在队列里，会浪费比赛时间。
+     *    优先接该桌自己的预约，其次接队列最前面的剩余比赛。
+     */
+    for (const t of empty) {
+      const m = candidates.find((x) => !usedIds.has(x.id) && x.nextTableNo === t.tableNo)
+        || candidates.find((x) => !usedIds.has(x.id));
+      if (!m) break;
+      assigned.set(t.tableNo, m);
+      usedIds.add(m.id);
+    }
+
+    // 2) 正在比赛的桌子：保留已经展示过的预约（稳定 identity）
+    for (const t of busy) {
+      const m = candidates.find((x) => !usedIds.has(x.id) && x.nextTableNo === t.tableNo);
+      if (!m) continue;
+      assigned.set(t.tableNo, m);
+      usedIds.add(m.id);
+    }
+
+    // 3) 其余正在比赛的桌子按桌号顺序接队列里最前面的剩余比赛
+    for (const t of busy) {
+      if (assigned.has(t.tableNo)) continue;
+      const m = candidates.find((x) => !usedIds.has(x.id));
+      if (!m) break;
+      assigned.set(t.tableNo, m);
+      usedIds.add(m.id);
+    }
+    return { tables, assigned, candidates, blocked: collected.blocked };
+  }
+
+  /*
+   * 把 computeTableUpcoming 的结果写回 pendingMatches.nextTableNo。
+   * 只改预约标记，不移动比赛、不改选手、不改任何晋级数据。
+   * fillTables 每次排桌后调用，保证界面与下一次真实排桌同源。
+   */
+  function assignUpcoming(level, blocked) {
+    const plan = computeTableUpcoming(level, blocked);
+    const keep = new Set();
+    for (const m of plan.assigned.values()) keep.add(m.id);
+    for (const m of pendingOf(level)) {
+      if (!keep.has(m.id) && m.nextTableNo != null) m.nextTableNo = null;
+    }
+    for (const [tableNo, m] of plan.assigned) m.nextTableNo = tableNo;
+    return plan;
+  }
+
+  /*
+   * 只读查询：Map<tableNo, item|null>。界面用它把“下一场”显示在各自桌子卡片里。
+   * item 结构与 getMatchupView 的 next 一致（matchId / p1 / p2 / bracket …）。
+   */
+  W.getTableNextMap = function getTableNextMap(level, blocked) {
+    const out = new Map();
+    if (!level || !level.started || level.finished) return out;
+    const plan = computeTableUpcoming(level, blocked);
+    for (const t of plan.tables) {
+      const m = plan.assigned.get(t.tableNo);
+      out.set(t.tableNo, m ? {
+        source: 'pending', tableNo: null, bracket: m.bracket,
+        round: m.round ?? null, stage: m.stage ?? null,
+        p1: m.p1, p2: m.p2, matchId: m.id || null,
+        waiting: false, crossBlocked: [],
+      } : null);
+    }
+    return out;
+  };
+
   /*
    * 多级别全局计划：真实排桌与「下一组」预览共用同一套结果。
    *
@@ -340,14 +455,13 @@
       const blocked = W.crossLevelBusyMap(list, lv.id);
       for (const [key, name] of reserved) if (!blocked.has(key)) blocked.set(key, name);
       const view = W.getMatchupView(lv, blocked);
+      // 每桌下一场：多级别控制台也按“哪张桌接哪一场”展示，并参与跨级别预留。
+      view.tableNext = W.getTableNextMap(lv, blocked);
       views.set(lv.id, view);
-      // 候场列表里的每一组都代表“即将上桌”的选手，全部进入预留，
+      // 每桌预约的下一场都代表“即将上桌”的选手，全部进入预留，
       // 避免同一名选手被两个级别同时预告。
-      const previews = Array.isArray(view.nextList) && view.nextList.length
-        ? view.nextList
-        : (view.next ? [view.next] : []);
-      for (const item of previews) {
-        if (!item || item.waiting) continue;
+      for (const item of view.tableNext.values()) {
+        if (!item) continue;
         const key1 = identityKeyOf(lv, item.p1);
         const key2 = identityKeyOf(lv, item.p2);
         if (key1) reserved.set(key1, lv.name);
@@ -620,15 +734,33 @@
    * 这里只“挑哪一场上桌”，不重排 pendingMatches、不改波次与桌数逻辑。
    */
   W.fillTables = function fillTables(level, blocked) {
-    for (const t of level.tables) {
-      if (t.match) continue;
-      const inUse = new Set();
-      for (const tt of level.tables) { if (tt.match) { inUse.add(tt.match.p1); inUse.add(tt.match.p2); } }
-      const idx = W.selectNextPendingIndex(level, inUse, blocked);
-      if (idx === -1) continue;
-      const m = level.pendingMatches.splice(idx, 1)[0];
-      m.tableNo = t.tableNo; t.match = m;
+    /*
+     * 先按“每桌下一场”的计划排桌：某桌空出来后，优先接上它已经展示的
+     * 那一场（nextTableNo），而不是机械地抢队列第一场。这样裁判看到
+     * “桌子 #2 的下一场是 A vs B”，桌子 #2 结束后就一定是 A vs B 上场。
+     * 预约失效（选手被占用/晋级条件变化）时再退回全局队列顺序。
+     */
+    const plan = computeTableUpcoming(level, blocked);
+    const emptyTables = plan.tables.filter((t) => !t.match);
+    for (const t of emptyTables) {
+      let m = null;
+      const preferred = plan.assigned.get(t.tableNo);
+      if (preferred) {
+        const idx = level.pendingMatches.findIndex((x) => x.id === preferred.id);
+        if (idx !== -1) m = level.pendingMatches.splice(idx, 1)[0];
+      }
+      if (!m) {
+        const inUse = playersOnTables(level);
+        const idx = W.selectNextPendingIndex(level, inUse, blocked);
+        if (idx === -1) continue;
+        m = level.pendingMatches.splice(idx, 1)[0];
+      }
+      m.tableNo = t.tableNo;
+      m.nextTableNo = null;
+      t.match = m;
     }
+    // 排桌后刷新每桌的下一场预约，供界面渲染与下一次排桌共用。
+    assignUpcoming(level, blocked);
   };
 
   /* ---- 快照 / 撤销 ---- */

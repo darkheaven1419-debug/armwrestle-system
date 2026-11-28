@@ -353,6 +353,9 @@
       p1: raw.p1,
       p2: raw.p2,
       tableNo: typeof raw.tableNo === 'number' ? raw.tableNo : null,
+      // 每桌“下一场”预约：只影响排桌先后，不改变双败对阵关系；旧数据没有时视为未预约。
+      nextTableNo: Number.isInteger(raw.nextTableNo) && raw.nextTableNo >= 1 && raw.nextTableNo <= 3
+        ? raw.nextTableNo : null,
       round: bracket === 'W' && typeof raw.round === 'number' && Number.isFinite(raw.round) ? raw.round : null,
       stage: bracket === 'L' && typeof raw.stage === 'number' && Number.isFinite(raw.stage) ? raw.stage : null,
     };

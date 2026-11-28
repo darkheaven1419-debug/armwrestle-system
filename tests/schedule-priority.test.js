@@ -69,6 +69,7 @@ function attachRecorder(W) {
 
   W.fillTables = function recordedFill(level) {
     const view = W.getMatchupView(level);
+    const planBefore = typeof W.getTableNextMap === 'function' ? W.getTableNextMap(level) : null;
     const beforeTableIds = new Set(level.tables.filter((t) => t.match).map((t) => t.match.id));
     const beforeLive = liveMatches(level).map((m) => ({
       id: m.id, bracket: m.bracket, round: m.round, stage: m.stage, p1: m.p1, p2: m.p2,
@@ -107,14 +108,20 @@ function attachRecorder(W) {
       viewStatus: view.nextStatus,
     });
 
-    if (assigned.length && view.nextStatus === 'ready' && view.next
-      && assigned[0].id !== view.next.matchId) {
-      events.push({
-        type: 'violation',
-        kind: 'nextViewMismatch',
-        engineNext: assigned[0].id,
-        viewNext: view.next.matchId,
-      });
+    // 每张空桌必须接上它自己已经显示的下一场（不是全局队列首项）
+    if (planBefore) {
+      for (const a of assigned) {
+        const expected = planBefore.get(a.tableNo);
+        if (expected && expected.matchId !== a.id) {
+          events.push({
+            type: 'violation',
+            kind: 'tableNextMismatch',
+            tableNo: a.tableNo,
+            engineNext: a.id,
+            expectedNext: expected.matchId,
+          });
+        }
+      }
     }
 
     // 任何时刻都不允许 W 与 L 同时处于“候场/桌上”

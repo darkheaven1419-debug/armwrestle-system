@@ -77,6 +77,8 @@ function advanceOne(W, level) {
   const beforeTableIds = new Set(level.tables.filter((t) => t.match).map((t) => t.match.id));
   const beforeTableCount = level.tables.length;
   const beforePending = level.pendingMatches.length;
+  const beforeNext = W.getTableNextMap(level);
+  const expectedNext = beforeNext.get(table.tableNo) || null;
   W.resolveMatch(level, table.tableNo, table.match.p1);
   W.finalizeIfDone(level);
   W.generateMatchesIfNeeded(level);
@@ -91,6 +93,7 @@ function advanceOne(W, level) {
     view,
     resolvedNo: table.tableNo,
     landed,
+    expectedNext,
     beforeTableCount,
     beforePending,
     afterTableCount: level.tables.length,
@@ -118,21 +121,23 @@ for (const count of [6, 17]) {
           if (!step) break;
           if (step.type !== 'match') continue;
 
-          const { view, landed } = step;
-          if (view.next && view.nextStatus === 'ready') {
+          const { view, landed, expectedNext } = step;
+          if (expectedNext) {
             assert.ok(
-              landed.some((m) => m.id === view.next.matchId),
-              `${label}：看板显示下一组 ${nameOf(level, view.next.p1)} vs ${nameOf(level, view.next.p2)}`
-              + `（${view.next.matchId}），实际新上桌的是 `
+              landed.some((m) => m.id === expectedNext.matchId),
+              `${label}：桌子 ${step.resolvedNo} 的下一场显示 `
+              + `${nameOf(level, expectedNext.p1)} vs ${nameOf(level, expectedNext.p2)}`
+              + `（${expectedNext.matchId}），实际新上桌的是 `
               + `${landed.map((m) => `${nameOf(level, m.p1)} vs ${nameOf(level, m.p2)}（${m.id}）`).join('、') || '无'}`,
             );
-
-            // 有双方都空闲的可安排比赛时，不允许空桌晾着它
-            const emptyTable = level.tables.some((t) => !t.match);
-            const stillPending = level.pendingMatches.some((m) => m.id === view.next.matchId);
-            assert.equal(emptyTable && stillPending, false,
-              `${label}：看板显示 ready，但空桌存在且该场仍在候场队列`);
           }
+
+          // 有双方都空闲的可安排比赛时，不允许空桌晾着它
+          const emptyTable = level.tables.some((t) => !t.match);
+          const stillPending = view.next
+            ? level.pendingMatches.some((m) => m.id === view.next.matchId) : false;
+          assert.equal(emptyTable && stillPending, false,
+            `${label}：仍有可上场对阵，但空桌存在且该场留在候场队列`);
 
           assertNoDoubleBooking(level, label + '（结算后）');
           assertNoEarlyLoserMatch(W, level, label + '（结算后）');
