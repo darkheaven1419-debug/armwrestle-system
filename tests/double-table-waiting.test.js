@@ -277,6 +277,22 @@ test('E 双败淘汰：胜败组归属正确，无重复/丢失，结算一桌�
   }
 });
 
+test('只有一场满足晋级条件时只显示一场，绝不凑数伪造', () => {
+  const { W } = createApp({ seed: 333 });
+  const { level } = makeLevel(W, 19, { maxTables: 2 });
+  startLevel(W, level);
+
+  const onTable = level.tables.filter((t) => t.match)
+    .flatMap((t) => [t.match.p1, t.match.p2]);
+  const [keep, ...rest] = level.pendingMatches;
+  // 把其余待赛记录改成“双方都还在桌上”，它们只能等待，不能进入候场
+  level.pendingMatches = [keep, ...rest.map((m) => ({ ...m, p1: onTable[0], p2: onTable[1] }))];
+
+  const view = W.getMatchupView(level);
+  assert.equal(view.nextList.length, 1, '只有一场可上场时只显示一场');
+  assert.equal(view.nextList[0].matchId, keep.id);
+});
+
 /* ---------------- E2：三桌压力回归 ---------------- */
 test('E2 三桌：候场最多三组，结算任意一桌不影响其他桌，赛制仍能收敛', () => {
   for (const seed of [801, 802, 803]) {
