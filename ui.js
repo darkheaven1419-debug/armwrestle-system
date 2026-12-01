@@ -565,7 +565,7 @@
         el('div', { class: 'sx-unsupported-mark' }, ['!']),
         el('strong', {}, [layout.message]),
         el('div', { class: 'sx-unsupported-note' }, [
-          `当前 ${layout.n} 人。请把本级别调整到 3～20 名选手后重新打开赛情。`,
+          `当前 ${layout.n} 人。请把本级别调整到 ${layout.template.minPlayers}～${layout.template.maxPlayers} 名选手后重新打开赛情。`,
         ]),
       ]));
       appRoot.appendChild(page);
@@ -589,7 +589,7 @@
     const sub = layout.supported
       ? `${layout.n} 人模板 · 胜者组 ${layout.template.wStages.length} 轮 · 败者组 ${layout.template.lStages.length} 阶段`
         + (layout.template.templateRounds ? ` · Excel ${layout.template.templateRounds} 轮` : '')
-      : `当前 ${layout.n} 人 · 仅支持 3～20 人`;
+      : `当前 ${layout.n} 人 · 仅支持 ${layout.template.minPlayers}～${layout.template.maxPlayers} 人`;
     return el('div', { class: 'sx-bar' }, [
       el('div', { class: 'sx-bar-main' }, [
         el('button', {
@@ -882,7 +882,7 @@
       const vw = Math.max(1, viewport.clientWidth - 20);
       const vh = Math.max(1, viewport.clientHeight - 20);
       const raw = Math.min(vw / layout.width, vh / layout.height);
-      // 20 人时允许横向滚动，但不把姓名缩到不可读。
+      // 人数较多时允许横向滚动，但不把姓名缩到不可读。
       scale = clamp(Math.max(layout.fitFloor, raw));
       apply();
     };
@@ -905,8 +905,10 @@
     const t = model.template;
     const status = level.finished ? '已结束' : level.started ? '进行中' : '未开始';
     const subtitle = t.supported
-      ? `模板：${t.n}人双败淘汰赛表格 · Excel ${t.templateRounds} 轮 · 位置按实际比赛阶段展开`
-      : `当前 ${t.n} 人 · 本阶段仅支持 3–20 人模板`;
+      ? `模板：${t.n}人双败淘汰赛结构`
+        + (t.templateRounds ? ` · Excel ${t.templateRounds} 轮` : '')
+        + ' · 位置按实际比赛阶段展开'
+      : `当前 ${t.n} 人 · 本阶段仅支持 ${t.minPlayers}–${t.maxPlayers} 人`;
     return el('section', { class: 'card sit-hero' }, [
       el('div', { class: 'card-hd sit-hero-hd' }, [
         el('div', {}, [

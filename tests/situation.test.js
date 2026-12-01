@@ -107,10 +107,19 @@ for (const n of [3, 4, 5, 6, 7, 8, 9, 12, 16, 20]) {
   });
 }
 
-test('3–20 人之外的模板被明确标记为不支持', () => {
+test('3～35 人之外只标记为不支持；21～35 人已纳入支持范围', () => {
   const { W } = createApp();
-  for (const n of [0, 1, 2, 21, 50]) {
-    assert.equal(W.situationTemplate(n).supported, false);
+  for (const n of [0, 1, 2, 36, 50]) {
+    const tpl = W.situationTemplate(n);
+    assert.equal(tpl.supported, false, `${n} 人不应支持`);
+    assert.equal(tpl.minPlayers, 3);
+    assert.equal(tpl.maxPlayers, 35);
+  }
+  for (let n = 21; n <= 35; n += 1) {
+    const tpl = W.situationTemplate(n);
+    assert.equal(tpl.supported, true, `${n} 人应支持`);
+    assert.equal(tpl.maxPlayers, 35);
+    assert.equal(tpl.templateRounds, null, `${n} 人没有 Excel 模板列数，不应编造`);
   }
 });
 
@@ -442,7 +451,7 @@ test('总决赛两名选手进入总决赛区域，BO3 比分与最终名次沿�
   assert.equal(level.players[gf.p2].placement, 2);
 });
 
-for (let n = 3; n <= 20; n += 1) {
+for (let n = 3; n <= 35; n += 1) {
   test(`${n} 人完整赛程：位置图不重复、不丢人，最终名次全部由既有排名算出`, () => {
     const { W } = createApp({ seed: 500 + n });
     const { level } = makeLevel(W, n);

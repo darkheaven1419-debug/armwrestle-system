@@ -25,8 +25,8 @@ function seats(layout) {
   return allNodes(layout).flatMap((node) => [node.p1, node.p2]).filter(Boolean);
 }
 
-test('3–20 人都生成位置图模板，人数即入场条目数', () => {
-  for (let n = 3; n <= 20; n += 1) {
+test('3～35 人都生成位置图模板，人数即入场条目数', () => {
+  for (let n = 3; n <= 35; n += 1) {
     const { W, level, layout } = layoutOf(n);
     assert.equal(layout.supported, true, `${n} 人应支持`);
     assert.equal(layout.n, n);
@@ -73,12 +73,13 @@ test('主图不再为排名栏预留宽度，左侧名单约占整图两成', ()
   }
 });
 
-test('少于 3 人或超过 20 人只返回明确提示，不生成位置图', () => {
-  for (const n of [2, 21]) {
+test('少于 3 人或超过 35 人只返回明确提示，不生成位置图', () => {
+  for (const n of [2, 36]) {
     const { layout } = layoutOf(n);
     assert.equal(layout.supported, false);
     assert.equal(layout.n, n);
-    assert.equal(layout.message, '当前赛情功能仅支持3～20名选手');
+    assert.equal(layout.maxPlayers, 35);
+    assert.equal(layout.message, '当前赛情功能仅支持3～35名选手');
     assert.equal(layout.entries, undefined);
     assert.equal(layout.wNodes, undefined);
     assert.equal(layout.rank, undefined);

@@ -4,7 +4,15 @@
   const W = window.WACAA || {};
 
   /*
-   * Excel 模板的轮次列数（3-20 人表，来自 3-20人双败淘汰赛表格.xls）。
+   * 赛情图支持人数：3～35。
+   * 3～20 沿用原 Excel 模板；21～35 没有现成 Excel 表，但轮次结构由
+   * winnerStages/loserStages 按同一规则推导，布局仍以引擎实际阶段为准。
+   */
+  const SITUATION_MIN_PLAYERS = 3;
+  const SITUATION_MAX_PLAYERS = 35;
+
+  /*
+   * Excel 模板的轮次列数（仅 3-20 人表，来自 3-20人双败淘汰赛表格.xls）。
    * 这里只用它展示“当前人数对应的模板轮次”；真正的选手位置按
    * 引擎实际阶段展开，绝不根据模板反推对阵。
    */
@@ -64,7 +72,9 @@
     const lStages = loserStages(wStages);
     return {
       n,
-      supported: n >= 3 && n <= 20,
+      supported: n >= SITUATION_MIN_PLAYERS && n <= SITUATION_MAX_PLAYERS,
+      minPlayers: SITUATION_MIN_PLAYERS,
+      maxPlayers: SITUATION_MAX_PLAYERS,
       templateRounds: TEMPLATE_ROUNDS[n] || null,
       wStages,
       lStages,
@@ -529,7 +539,9 @@
         supported: false,
         n: tpl.n,
         template: tpl,
-        message: '当前赛情功能仅支持3～20名选手',
+        message: `当前赛情功能仅支持${SITUATION_MIN_PLAYERS}～${SITUATION_MAX_PLAYERS}名选手`,
+        minPlayers: SITUATION_MIN_PLAYERS,
+        maxPlayers: SITUATION_MAX_PLAYERS,
       };
     }
 
